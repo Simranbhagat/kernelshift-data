@@ -1,6 +1,6 @@
 """Collect teacher kernels from a frontier model via OpenRouter.
 
-    export OPENROUTER_API_KEY=...        # read from the environment only; never written anywhere
+    export OPENROUTER_API_KEY=...        # optional: if unset, you are prompted (hidden); never written
     python -m kshift.teacher --tasks data/tasks/train.jsonl --model <openrouter-model-id> \
         --samples 4 --out data/sft/raw/<model-slug>.jsonl [--dry-run] [--limit 5]
 
@@ -33,9 +33,15 @@ OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
 def _key() -> str:
-    k = os.environ.get("OPENROUTER_API_KEY", "")
+    k = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not k and sys.stdin.isatty():  # ask once, hidden; kept in memory only, never written
+        import getpass
+
+        k = getpass.getpass("OpenRouter API key (hidden): ").strip()
+        os.environ["OPENROUTER_API_KEY"] = k  # this process only; worker threads reuse it
     if not k:
-        raise SystemExit("OPENROUTER_API_KEY is not set (export it in your shell; never put it in a file)")
+        raise SystemExit("OPENROUTER_API_KEY is not set (export it, or run in a terminal to be "
+                         "prompted; never put it in a file)")
     return k
 
 
