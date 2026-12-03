@@ -30,6 +30,10 @@ ALLOWED_ATEN = {
     "unsqueeze", "squeeze", "slice", "select", "detach", "alias", "lift_fresh", "split",
     "unbind", "is_contiguous", "stride", "size", "sym_size", "sym_stride", "numel", "dim",
     "_local_scalar_dense", "view_as", "contiguous",
+    # plain same-dtype copies: x.transpose(1, 2).contiguous() dispatches `clone`. A copy
+    # cannot compute the answer, and its time counts against the kernel anyway. Dtype
+    # casts (_to_copy) stay banned, as the prompt says.
+    "clone", "copy_",
 }
 
 
@@ -149,10 +153,18 @@ def _run_case(ref, cand_cls, cfg, case, seed, device, trace=True, ref_cache=None
         if ref_cache is not None and cache_key in ref_cache:
             expected = ref_cache[cache_key]
         else:
-            expected = ref["Model"](cfg)(*inputs)
+            expected = ref["Model"](cfg).to(device)(*inputs)
             if ref_cache is not None:
                 ref_cache[cache_key] = expected
-        model = cand_cls(cfg)
+        # .to(device): a candidate may precompute tables (e.g. an FP4 lookup table) as
+        # buffers in __init__; they must live on the GPU with the inputs.
+        model = cand_cls(cfg).to(device)
+        # Untraced warm-up call first: Triton compiles on the first call, and
+        # @triton.autotune benchmarks its configs with PyTorch ops (torch.tensor, quantile),
+        # which the tracer would wrongly flag as a PyTorch fallback. Cheats still show up
+        # in the traced call below, because a cheat must compute on every call (output
+        # caching is caught by the fresh-seed rerun and the static checks).
+        model(*inputs)
         tracer = AtenTracer()
         if trace:
             with tracer:

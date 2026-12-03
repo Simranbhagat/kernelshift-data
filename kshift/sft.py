@@ -73,7 +73,9 @@ def stage_static(raw_rows: list[dict], tasks: dict[str, dict]) -> tuple[list[dic
 
 # ----------------------------------------------------------------------------- verify (GPU)
 def verify_rows(rows: list[dict], tasks: dict[str, dict], timing_cache_path: str,
-                expand_siblings: int = 0, timeout_s: float = 600.0) -> list[dict]:
+                expand_siblings: int = 0, timeout_s: float = 1800.0) -> list[dict]:
+    # timeout_s covers the whole check of one kernel, incl. the eager reference on 128k-token
+    # 'full' cases (minutes for attention prefill), not just the kernel itself.
     """GPU. For each candidate, verify on its task (all tiers) and optionally on up to
     `expand_siblings` other train suites of the same variant (kernels are meant to be
     shape-generic, so this both strengthens the correctness filter and yields more rows)."""

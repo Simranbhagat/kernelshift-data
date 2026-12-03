@@ -113,10 +113,19 @@ class TimingCache:
     """Append-only JSONL cache of baseline timings for one GPU type."""
 
     def __init__(self, path: Path | str):
+        """path: one JSONL file, or a glob like "/vol/timing/*.jsonl" to read every shard
+        that `baselines` wrote (read-only then; entries carry their GPU/software stack, so
+        files from different GPUs never mix)."""
+        import glob
+
+        self.read_only = any(ch in str(path) for ch in "*?[")
+        files = sorted(glob.glob(str(path))) if self.read_only else [str(path)]
         self.path = Path(path)
         self._d: dict[tuple, dict] = {}
-        if self.path.exists():
-            for line in self.path.read_text().splitlines():
+        for f in files:
+            if not Path(f).exists():
+                continue
+            for line in Path(f).read_text().splitlines():
                 if line.strip():
                     r = json.loads(line)
                     self._d[self._key(r)] = r
@@ -133,6 +142,8 @@ class TimingCache:
         return self._d.get((stack, task_id, case, ref_sha, impl, method))
 
     def put(self, stack: str, task_id: str, case: str, ref_sha: str, impl: str, stat: TimingStat):
+        if self.read_only:
+            raise ValueError("TimingCache opened from a glob is read-only")
         r = {"stack": stack, "task_id": task_id, "case": case, "reference_sha256": ref_sha,
              "impl": impl, **asdict(stat)}
         self._d[self._key(r)] = r

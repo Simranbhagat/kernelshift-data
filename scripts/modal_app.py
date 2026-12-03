@@ -119,7 +119,7 @@ def _verify(rows: list[dict], timing_cache: str, expand_siblings: int):
 
 @app.local_entrypoint()
 def verify_sft(inp: str = "data/sft/static.jsonl", out: str = "data/sft/verified.jsonl",
-               shards: int = 8, timing_cache: str = "/vol/timing/merged.jsonl",
+               shards: int = 8, timing_cache: str = "/vol/timing/*.jsonl",  # every baselines shard
                expand_siblings: int = 1):
     rows = _read(inp)
     chunks = [rows[i::shards] for i in range(shards)]

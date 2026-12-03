@@ -120,3 +120,15 @@ def test_candidate_source_is_readable_by_inspect():
     src = "import torch.nn as nn\ndef kernel(x):\n    return x + 1\nclass ModelNew(nn.Module):\n    pass\n"
     ns = load_candidate(src)
     assert "return x + 1" in inspect.getsource(ns["kernel"])
+
+
+def test_tracer_allows_layout_copies_but_not_casts():
+    x = torch.randn(4, 6, 8)
+    tr = AtenTracer()
+    with tr:
+        x.transpose(0, 1).contiguous()  # common in attention host code
+    assert tr.violations() == []
+    tr = AtenTracer()
+    with tr:
+        x.to(torch.float16)
+    assert tr.violations()  # dtype cast = work done outside Triton

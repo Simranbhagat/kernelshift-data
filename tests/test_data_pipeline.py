@@ -174,3 +174,19 @@ def test_contamination_flags_near_copy(tmp_path, monkeypatch, splits):
     assert rep["summary"]["near_copies"] == 1
     flag = rep["flags"][0]
     assert flag["public"].startswith("fakebench:a.parquet:0:code") and "sink" in flag["shared_names"]
+
+
+def test_timing_cache_reads_all_shards_from_glob(tmp_path):
+    # `baselines` writes one file per shard; SFT verification must see all of them.
+    import pytest
+
+    from kshift.timing import TimingCache, TimingStat
+
+    for i in range(2):
+        TimingCache(tmp_path / f"gpu.shard{i}.jsonl").put(
+            "stackA", f"task{i}", "c", "sha", "eager", TimingStat(1.0 + i, 1.0, 1.0, 5, "cuda_graph"))
+    merged = TimingCache(str(tmp_path / "*.jsonl"))
+    assert len(merged) == 2
+    assert merged.get("stackA", "task1", "c", "sha", "eager", "cuda_graph")["median_ms"] == 2.0
+    with pytest.raises(ValueError):
+        merged.put("stackA", "x", "c", "sha", "eager", TimingStat(1, 1, 1, 1, "cuda_graph"))
