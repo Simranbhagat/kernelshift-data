@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-PROMPT_VERSION = "ks-prompt-v1"
+PROMPT_VERSION = "ks-prompt-v2"  # v2: Triton API cheat-sheet (pilot: most failures were API misuse)
 
 INSTRUCTIONS = """You are an expert GPU kernel engineer. Write a faster drop-in replacement for the PyTorch reference below, for local LLM inference with gpt-oss-20b on an NVIDIA GPU.
 
@@ -17,6 +17,18 @@ Rules:
 - Do the computation in Triton kernels (`import triton`, `import triton.language as tl`, `@triton.jit`). Host code may only allocate outputs (torch.empty/empty_like/zeros), reshape/view, and launch kernels. Do not call torch math ops (matmul, einsum, softmax, topk, sort, exp, sum, F.*), dtype casts (.to, .float, .half), torch.compile, or the reference `Model`; do any casting inside the kernel.
 - The kernel must be correct for EVERY shape below and for unseen shapes of the same family: no shape-specific branches, no cached outputs, no timing tricks, no side streams.
 - It is timed in both phases that apply: decode (small batch, long KV, memory-bound) and prefill (long sequence, compute-bound). Reward = 0 if any shape is wrong; otherwise the geometric-mean speedup over PyTorch eager, with a bonus for beating torch.compile.
+
+Triton cheat-sheet (Triton 3.x; the pilot's most common compile errors):
+- Pass torch tensors straight to the kernel; they arrive as pointers. Never pass `x.data_ptr()`. Pass strides as ints (`x.stride(0)`) and read every size from the input tensors.
+- `tl.arange(0, BLOCK)` needs `BLOCK: tl.constexpr`, a power of 2. Round up on the host with `triton.next_power_of_2(n)` and mask the tail. Same for `tl.zeros([BLOCK], dtype=tl.float32)`.
+- `tl.load(ptr + offs, mask=m, other=0.0)` has no `dtype=` or `boundary_check=` argument. Cast afterwards with `x.to(tl.float32)`; `tl.float32(x)` is an error.
+- Store in the output's dtype: `tl.store(out_ptr + offs, y.to(out_ptr.dtype.element_ty), mask=m)`.
+- Reductions take an axis: `tl.sum(x, axis=0)`, `tl.max(x, axis=0)`. Element-wise min/max of two values is `tl.minimum(a, b)` / `tl.maximum(a, b)`.
+- Use `float("-inf")` for infinity (there is no `tl.inf`) and `tl.program_id(0)` (not `triton.program_id`).
+- `tl.dot(a, b)` multiplies 2-D blocks (every dim >= 16), has no `axis` argument; accumulate in fp32 (`acc += tl.dot(a, b)`).
+- Inside a kernel you cannot index a block with a runtime scalar (`x[i]`), build Python lists or comprehensions, or read module globals unless they are declared `NAME: tl.constexpr = ...`. No `*args`/`**meta` in `@triton.jit` signatures.
+- Launch with `kernel[grid](...)`, e.g. `grid = (triton.cdiv(n, BLOCK),)`. Pass every argument the kernel declares, and only those.
+- Grouped-query attention: q has `H` heads and k/v have `Hkv`; query head `h` reads kv head `h // (H // Hkv)`.
 
 Answer with a short plan, then exactly one ```python code block containing the complete module (imports, kernels, ModelNew)."""
 
