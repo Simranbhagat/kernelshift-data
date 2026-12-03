@@ -13,3 +13,4 @@ data/timing/*.jsonl
 *.key
 data/contamination_report.json
 data/pilot/
+data/bakeoff/
