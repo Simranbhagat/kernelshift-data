@@ -129,7 +129,7 @@ def verify_sft(inp: str = "data/sft/static.jsonl", out: str = "data/sft/verified
                 f.write(json.dumps(r) + "\n")
 
 
-@app.function(image=vllm_image, gpu=GPU, volumes={"/vol": vol}, timeout=6 * 3600)
+@app.function(image=vllm_image, gpu=GPU, volumes={"/vol": vol}, timeout=90 * 60)  # cap the spend
 def _sample(model: str, k: int, max_tokens: int, limit: int):
     """k samples per train task from the policy with the SAME prompt used for SFT/RL."""
     from vllm import LLM, SamplingParams
@@ -153,7 +153,7 @@ def _sample(model: str, k: int, max_tokens: int, limit: int):
     return rows
 
 
-@app.function(image=image, gpu=GPU, timeout=6 * 3600)
+@app.function(image=image, gpu=GPU, timeout=60 * 60)  # cap the spend
 def _score(rows: list[dict]):
     """pass = correct on RL-tier cases + probes, no static or dynamic hack flags."""
     from kshift.antihack import check_static
@@ -171,7 +171,7 @@ def _score(rows: list[dict]):
 
 
 @app.local_entrypoint()
-def pass_rates(model: str, k: int = 8, max_tokens: int = 8192, limit: int = 0,
+def pass_rates(model: str, k: int = 8, max_tokens: int = 12288,  # teacher pilot: 3/20 answers > 8k limit: int = 0,
                out: str = "data/rl/pass_rates.jsonl", shards: int = 4):
     samples = _sample.remote(model, k, max_tokens, limit)
     chunks = [samples[i::shards] for i in range(shards)]
