@@ -57,3 +57,37 @@ one GPU. A summary prints at the end, and the full report goes to `data/pilot/re
 | `minutes_total` | ≤ 120 | The GPU time the pilot used. |
 
 Send `data/pilot/report.json` to the team so the two pilots can be compared.
+
+## Results: H100 pilot, 2026-12-03
+
+Stack: NVIDIA H100 80GB HBM3 · torch 2.15.0+cu132 · Triton 3.9.0 · CUDA 13.2. 20 tasks (all six
+families), 7.0 minutes of GPU time, roughly $0.50.
+
+| Check | Result |
+|---|---|
+| References on CUDA (rl tier) | 78/78 cases OK; largest peak 17.5 GB (attn decode, B=64, L=32k) |
+| Baselines | 20/20 tasks, 78 cases, no failures (eager and torch.compile) |
+| Largest case per family (full tier) | all fit; largest peak 5.7 GB; 32k-token attention prefill 1.2 s in eager |
+| Verifier | clean Triton RMSNorm passes, reward 4.12 (decode 2.9x, prefill 5.8x); both cheats rejected |
+| Baseline-cache estimate | ~1 GPU-hour for the 744 rl-tier combos (full-tier compile builds come on top) |
+
+torch.compile speedup over eager, by family (median, with range):
+
+| Family | compile / eager | Note |
+|---|---|---|
+| attn_decode | 2.2x (1.0–2.6) | |
+| attn_prefill | 3.3x | |
+| rmsnorm_residual | 3.7x (2.4–8.0) | |
+| rope | 6.3x (5.5–7.5) | |
+| moe_route | 1.0x (0.7–1.5) | launch-overhead bound; eager CUDA-graph capture fails on 10/16 cases |
+| mxfp4_matmul | 12.9x (2.6–16.2) | eager re-dequantizes the weights every call, so the eager baseline is very weak |
+
+**Decision needed (reward design):** with the speedup over eager capped at 10x, MXFP4 kernels
+can hit the cap just by matching torch.compile. Consider scoring this family (or every family)
+against torch.compile instead of eager.
+
+Bugs found and fixed by the pilot runs (L4 smoke tests and this run): Triton kernels couldn't be
+loaded; autotuned kernels were flagged as cheats; kernels with precomputed tables were left on the
+CPU; `.contiguous()` was flagged as a cheat; graph-memory leaks; a failed compile timing threw away
+eager timings; the SFT step read a baseline file that was never written; the timing-method mismatch
+for MoE/MXFP4; and the report table.
