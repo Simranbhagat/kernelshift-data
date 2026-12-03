@@ -107,3 +107,16 @@ def test_reward_rules():
     # phases weigh equally regardless of case counts
     r = compute_reward([_case("decode", 1, 4)] * 5 + [_case("prefill", 1, 1)], cfg)
     assert abs(r.reward - 2.0) < 1e-9
+
+
+def test_candidate_source_is_readable_by_inspect():
+    # Triton's @triton.jit calls inspect.getsource() on the kernel; exec() of a string
+    # breaks that ("@jit functions should be defined in a Python file"), so candidates
+    # must be loaded from a real file. This was caught by the first GPU pilot.
+    import inspect
+
+    from kshift.verify import load_candidate
+
+    src = "import torch.nn as nn\ndef kernel(x):\n    return x + 1\nclass ModelNew(nn.Module):\n    pass\n"
+    ns = load_candidate(src)
+    assert "return x + 1" in inspect.getsource(ns["kernel"])

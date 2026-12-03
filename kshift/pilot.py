@@ -185,13 +185,14 @@ def run_baselines(tasks, cache_path) -> dict:
         if Path(cache_path).exists() else []
     speed = collections.defaultdict(dict)
     for r in rows:
-        if r["method"] == "graph" or (r["impl"], "graph") not in speed[(r["task_id"], r["case"])]:
-            speed[(r["task_id"], r["case"])][(r["impl"], r["method"])] = r["median_ms"]
+        speed[(r["task_id"], r["case"])][(r["impl"], r["method"])] = r["median_ms"]
     table = []
     for (tid, case), d in sorted(speed.items()):
-        e = d.get(("eager", "graph")) or d.get(("eager", "launch"))
-        c = d.get(("compile", "graph")) or d.get(("compile", "launch"))
+        # prefer CUDA-graph timings; fall back to plain launches when capture wasn't possible
+        e = d.get(("eager", "cuda_graph")) or d.get(("eager", "eager_launch"))
+        c = d.get(("compile", "cuda_graph")) or d.get(("compile", "eager_launch"))
         table.append({"task_id": tid, "case": case, "eager_ms": e, "compile_ms": c,
+                      "eager_graph_ok": ("eager", "cuda_graph") in d,
                       "compile_speedup": round(e / c, 2) if e and c else None})
     return {"per_task": per_task, "seconds": round(time.time() - t_all, 1),
             "cache_entries": len(cache), "timings": table}

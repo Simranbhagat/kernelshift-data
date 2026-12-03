@@ -73,7 +73,7 @@ def time_fn(fn, args, *, warmup: int = 10, trials: int = 50, use_graph: bool = T
     torch.cuda.synchronize()
     flush = torch.empty(L2_FLUSH_BYTES, dtype=torch.uint8, device="cuda") if flush_l2 else None
 
-    run, method = (lambda: fn(*args)), "eager_launch"
+    run, method, g = (lambda: fn(*args)), "eager_launch", None
     if use_graph:
         try:
             s = torch.cuda.Stream()
@@ -98,6 +98,14 @@ def time_fn(fn, args, *, warmup: int = 10, trials: int = 50, use_graph: bool = T
         end.record()
         torch.cuda.synchronize()
         times.append(start.elapsed_time(end))
+    # Free the graph's private memory pool now. Without this, the memory captured graphs
+    # hold piles up across cases and later (bigger) cases run out of memory.
+    run = g = flush = None
+    import gc
+
+    gc.collect()
+    torch.cuda.synchronize()
+    torch.cuda.empty_cache()
     return summarize(times, method)
 
 

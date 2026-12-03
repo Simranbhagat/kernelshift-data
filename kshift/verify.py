@@ -53,8 +53,33 @@ def load_reference(reference_code: str) -> dict:
 
 
 def load_candidate(src: str) -> dict:
-    ns: dict = {"__name__": "kshift_candidate"}
-    exec(compile(src, "<candidate>", "exec"), ns)
+    """Load candidate source as a real module backed by a .py file.
+
+    Triton's @triton.jit reads the kernel's source with inspect.getsource(), which needs a
+    file on disk; exec() of a string gives "@jit functions should be defined in a Python
+    file". So we write the source to a private temp file and import it from there.
+    """
+    import hashlib
+    import importlib.util
+    import sys
+    import tempfile
+    from pathlib import Path
+
+    digest = hashlib.sha256(src.encode()).hexdigest()[:16]
+    name = f"kshift_candidate_{digest}"
+    d = Path(tempfile.gettempdir()) / "kshift_candidates"
+    d.mkdir(exist_ok=True)
+    path = d / f"{name}.py"
+    path.write_text(src)
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod  # inspect.getsource looks the module up here
+    try:
+        spec.loader.exec_module(mod)
+    except BaseException:
+        sys.modules.pop(name, None)
+        raise
+    ns = vars(mod)
     if "ModelNew" not in ns:
         raise ValueError("candidate defines no ModelNew")
     return ns
@@ -180,15 +205,25 @@ def verify(task: dict, candidate_src: str, *, device: str | None = None,
         if ok and time_kernel and c["tier"] != "probe" and device == "cuda":
             from kshift.timing import time_fn
 
+            trials = 50 if c["tier"] == "rl" else 10
             with torch.no_grad():
-                st = time_fn(model, inputs, trials=50 if c["tier"] == "rl" else 10)
-            cr.t_kernel, cr.method = st.median_ms, st.method
+                st = time_fn(model, inputs, trials=trials)
             if timing_cache is not None:
+                # Compare like with like: if the eager baseline could not be captured in a
+                # CUDA graph (e.g. MoE routing syncs to the CPU), it was timed with plain
+                # launches, so time the kernel with plain launches too. Otherwise the kernel
+                # would look faster just because graph replay skips launch overhead, or have
+                # no baseline at all and earn no reward.
+                key = (stack, task["task_id"], c["name"], task["reference_sha256"], "eager")
+                if not timing_cache.get(*key, st.method) and timing_cache.get(*key, "eager_launch"):
+                    with torch.no_grad():
+                        st = time_fn(model, inputs, trials=trials, use_graph=False)
                 for impl in ("eager", "compile"):
                     hit = timing_cache.get(stack, task["task_id"], c["name"],
                                            task["reference_sha256"], impl, st.method)
                     if hit:
                         setattr(cr, f"t_{impl}", hit["median_ms"])
+            cr.t_kernel, cr.method = st.median_ms, st.method
         res.cases.append(cr)
         del inputs
         if not ok or res.hack_flags:
