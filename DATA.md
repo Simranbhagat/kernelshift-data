@@ -315,16 +315,19 @@ The full report goes to `data/contamination_report.json` (not committed; regener
 
 ## What still needs a GPU
 
-Estimates on one RTX PRO 6000 Blackwell (96 GB); Triton/torch.compile compile time is
-CPU-bound but still bills the GPU.
+Compute: Halo gives $200 of Modal credit per participant, usable on H100 / B200 (Modal is about
+$4/h for an H100, so roughly 50 H100-hours per person). The team pools credits in one workspace.
+The estimates below assumed a 96 GB card. On an 80 GB H100 the biggest cases may need shrinking,
+and the pilot checks this. Triton/torch.compile compile time is CPU-bound but still bills the GPU.
 
 | step | command | est. GPU-hours |
 |---|---|---|
-| 0. Pilot: verify the references run on CUDA at full size, time 20 tasks, 20-task teacher pilot | `baselines --split train` on a 20-task slice; `verify_sft` | 1-2 |
+| 0. Pilot: verify the references run on CUDA at full size, time 20 tasks, 20-task teacher pilot | `modal run scripts/modal_app.py::pilot` (see PILOT.md) | 1-2 |
 | 1. Baseline cache, all splits | `modal run scripts/modal_app.py::baselines` | 10-14 (mostly ~950 torch.compile builds + 128k eager prefill) |
 | 2. SFT verification (~3.4k candidates, siblings) | `verify_sft` | 25-35 |
 | 3. Pass rates on SFT checkpoint (424 x 8), re-run 2-3x during RL | `pass_rates` | 6-8 each, ~20-25 total |
 | **data side total** | | **~55-75 of the ~200** |
 
-Also needed before step 2: confirm Modal's GPU string for the RTX PRO 6000 and pin torch /
-triton to exactly the versions the RL reward environment uses (`scripts/modal_app.py`).
+Also needed before step 2: use one GPU type for everything (default `KS_GPU=H100`) and pin torch /
+triton to exactly the versions the RL reward environment uses (`scripts/modal_app.py`). The data
+side (~55-75 H100-hours, about $220-300) is more than one person's $200, so it needs pooled credits.

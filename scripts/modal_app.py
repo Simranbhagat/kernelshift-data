@@ -20,9 +20,9 @@ from pathlib import Path
 
 import modal
 
-# Confirm the exact GPU string in Modal's docs for the hackathon's RTX PRO 6000 Blackwell
-# allocation; override per run with KS_GPU=H100 etc. Baselines are per GPU type.
-GPU = os.environ.get("KS_GPU", "RTX-PRO-6000")
+# Halo gives Modal credits for H100 / B200 (participant guide, Modal page). Override per run
+# with KS_GPU=B200 etc. Timing baselines are only valid for the GPU type they were built on.
+GPU = os.environ.get("KS_GPU", "H100")
 # Pin the stack: timing baselines are only valid for the exact torch/triton/CUDA build.
 TORCH_VERSION = os.environ.get("KS_TORCH", "2.15.0")  # match the RL reward environment
 
