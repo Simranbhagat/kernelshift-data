@@ -175,9 +175,9 @@ def run_baselines(tasks, cache_path) -> dict:
     for t in tasks:
         t0 = time.time()
         try:
-            build_baselines([t], cache, tiers=("rl",), log=lambda *_: None)
-            per_task.append({"task_id": t["task_id"], "family": t["family"], "ok": True,
-                             "seconds": round(time.time() - t0, 1)})
+            fails = build_baselines([t], cache, tiers=("rl",), log=lambda *_: None)
+            per_task.append({"task_id": t["task_id"], "family": t["family"], "ok": not fails,
+                             "failures": fails, "seconds": round(time.time() - t0, 1)})
         except Exception as e:  # noqa: BLE001
             per_task.append({"task_id": t["task_id"], "family": t["family"], "ok": False,
                              "error": f"{type(e).__name__}: {str(e)[:300]}"})

@@ -85,8 +85,10 @@ def time_fn(fn, args, *, warmup: int = 10, trials: int = 50, use_graph: bool = T
             with torch.cuda.graph(g):
                 fn(*args)
             run, method = g.replay, "cuda_graph"
-        except Exception:  # capture not possible: data-dependent shapes, syncs, ...
-            torch.cuda.synchronize()
+        except Exception:  # capture not possible: data-dependent shapes, syncs, OOM, ...
+            # drop the half-built graph, or its memory pool stays allocated
+            g = None
+            _release_cuda_memory()
 
     times = []
     for _ in range(trials):
@@ -101,12 +103,18 @@ def time_fn(fn, args, *, warmup: int = 10, trials: int = 50, use_graph: bool = T
     # Free the graph's private memory pool now. Without this, the memory captured graphs
     # hold piles up across cases and later (bigger) cases run out of memory.
     run = g = flush = None
+    _release_cuda_memory()
+    return summarize(times, method)
+
+
+def _release_cuda_memory():
     import gc
 
-    gc.collect()
+    import torch
+
+    gc.collect()  # tracebacks / graphs can keep tensors alive until collected
     torch.cuda.synchronize()
     torch.cuda.empty_cache()
-    return summarize(times, method)
 
 
 class TimingCache:
@@ -156,7 +164,7 @@ class TimingCache:
 
 
 def build_baselines(tasks: list[dict], cache: TimingCache, *, tiers=("rl", "full"),
-                    impls=("eager", "compile"), trials_by_tier=None, log=print) -> None:
+                    impls=("eager", "compile"), trials_by_tier=None, log=print) -> list[dict]:
     """Measure eager + torch.compile for every (task, case) not already cached. GPU only.
 
     Note several tasks share a (family, cfg, case dims) -- the input *values* differ by seed
@@ -173,6 +181,7 @@ def build_baselines(tasks: list[dict], cache: TimingCache, *, tiers=("rl", "full
     warmup_by_tier = {"rl": 10, "full": 2, "probe": 3}
     stack = TimingCache.stack_id(stack_fingerprint())
     memo: dict[tuple, dict[str, TimingStat]] = {}
+    failures: list[dict] = []
     for t in tasks:
         ref = load_reference(t["reference_code"])
         for c in t["cases"]:
@@ -186,14 +195,27 @@ def build_baselines(tasks: list[dict], cache: TimingCache, *, tiers=("rl", "full
                 inputs = ref["make_inputs"](c, t["cfg"], c["seed"], "cuda")
                 model = ref["Model"](t["cfg"]).cuda().eval()
                 for impl in impls:
-                    fn = model if impl == "eager" else torch.compile(model, dynamic=False)
-                    with torch.no_grad():
-                        for use_graph in ((True, False) if c["tier"] == "rl" else (True,)):
-                            st = time_fn(fn, inputs, trials=trials_by_tier[c["tier"]],
-                                         warmup=warmup_by_tier[c["tier"]], use_graph=use_graph)
-                            memo[dims_key][(impl, st.method)] = st
-                del inputs
-                torch.cuda.empty_cache()
+                    # One impl failing (e.g. torch.compile of attention prefill materializes
+                    # the full T x T logits and runs out of memory) must not throw away the
+                    # other impl's timings. A missing compile baseline only means no
+                    # "beats torch.compile" bonus for that case.
+                    try:
+                        fn = model if impl == "eager" else torch.compile(model, dynamic=False)
+                        with torch.no_grad():
+                            for use_graph in ((True, False) if c["tier"] == "rl" else (True,)):
+                                st = time_fn(fn, inputs, trials=trials_by_tier[c["tier"]],
+                                             warmup=warmup_by_tier[c["tier"]], use_graph=use_graph)
+                                memo[dims_key][(impl, st.method)] = st
+                    except Exception as e:  # noqa: BLE001
+                        failures.append({"task_id": t["task_id"], "case": c["name"], "impl": impl,
+                                         "error": f"{type(e).__name__}: {str(e)[:200]}"})
+                        log(f"baselines: {t['task_id']} {c['name']} {impl} FAILED: {type(e).__name__}")
+                    finally:
+                        fn = None
+                        _release_cuda_memory()
+                inputs = model = None
+                _release_cuda_memory()
             for (impl, _method), st in memo[dims_key].items():
                 cache.put(stack, t["task_id"], c["name"], t["reference_sha256"], impl, st)
         log(f"baselines: {t['task_id']} done ({len(cache)} entries)")
+    return failures
