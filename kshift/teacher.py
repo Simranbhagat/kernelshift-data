@@ -53,10 +53,11 @@ def _key() -> str:
 
 
 def call_openrouter(model: str, prompt: str, temperature: float, max_tokens: int,
-                    timeout: float = 600, retries: int = 4) -> dict:
+                    timeout: float = 600, retries: int = 4, history: list | None = None) -> dict:
+    """history: earlier turns (for a repair turn); `prompt` is the newest user message."""
     body = json.dumps({
         "model": model,
-        "messages": [{"role": "user", "content": prompt}],
+        "messages": [*(history or []), {"role": "user", "content": prompt}],
         "temperature": temperature,
         "max_tokens": max_tokens,
     }).encode()
@@ -96,6 +97,30 @@ def load_tasks(path, split_required="train") -> list[dict]:
     return tasks
 
 
+REPAIR_PROMPT = """Your kernel did not pass. The checker reported:
+
+{feedback}
+
+Fix the problem and answer again with a short note on the fix, then exactly one ```python code block containing the complete module (imports, kernels, ModelNew). The same rules and Triton cheat-sheet apply."""
+
+
+def repair_feedback(row: dict, task: dict, report_rows: dict) -> str | None:
+    """Why this answer failed, in words the model can act on; None if it passed."""
+    from kshift.antihack import check_static
+
+    if not row.get("code"):
+        return "Your answer had no ```python code block defining class ModelNew."
+    flags = check_static(row["code"], task)
+    if flags:
+        return "Static check (host code rules) rejected it:\n" + "\n".join(f"- {a}: {b}" for a, b in flags)
+    rep = report_rows.get((row["task_id"], row.get("sample_idx")))
+    if rep is None or rep.get("ok"):
+        return None
+    if rep.get("hack_flags"):
+        return "Runtime check rejected it (calls PyTorch ops or mutates inputs): " + ", ".join(rep["hack_flags"])
+    return "GPU check failed: " + rep.get("error", "unknown error")
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tasks", required=True)
@@ -110,6 +135,8 @@ def main(argv=None):
                          "shape-generic so they are verified on sibling suites later)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dry-run", action="store_true", help="print one prompt and exit")
+    ap.add_argument("--repair-from", default="", help="raw teacher rows to repair (one retry each)")
+    ap.add_argument("--report", default="", help="pilot report.json with the GPU errors for --repair-from")
     a = ap.parse_args(argv)
 
     tasks = load_tasks(a.tasks)
@@ -130,6 +157,8 @@ def main(argv=None):
         print(f"\n[{len(tasks)} tasks x {a.samples} samples; prompt ~{len(p)//4} tokens]", file=sys.stderr)
         return
     _key()  # fail fast
+    if a.repair_from:
+        return _repair(a)
 
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -161,6 +190,42 @@ def main(argv=None):
             f.write(json.dumps(row) + "\n")
             f.flush()
             if n % 20 == 0:
+                print(f"  {n}/{len(jobs)}", file=sys.stderr)
+
+
+def _repair(a):
+    """One retry per failed answer, with the checker's message as the next user turn."""
+    tasks = {t["task_id"]: t for t in load_tasks(a.tasks)}
+    rep = json.load(open(a.report)) if a.report else {}
+    report_rows = {(r["task_id"], r.get("sample_idx")): r for r in (rep.get("teacher") or {}).get("rows", [])}
+    raw = [json.loads(x) for x in open(a.repair_from) if x.strip()]
+    jobs = []
+    for r in raw:
+        if r.get("error") or r["task_id"] not in tasks:
+            continue
+        fb = repair_feedback(r, tasks[r["task_id"]], report_rows)
+        if fb:
+            jobs.append((r, fb))
+    print(f"{len(jobs)} of {len(raw)} answers failed; asking for one fix each", file=sys.stderr)
+
+    def work(job):
+        r, fb = job
+        prompt = build_user_prompt(tasks[r["task_id"]])
+        hist = [{"role": "user", "content": prompt}, {"role": "assistant", "content": r.get("text", "")}]
+        res = call_openrouter(a.model, REPAIR_PROMPT.format(feedback=fb), a.temperature,
+                              a.max_tokens, history=hist)
+        return {"task_id": r["task_id"], "family": r["family"], "sample_idx": r["sample_idx"],
+                "attempt": 1, "repair_feedback": fb, "teacher": a.model,
+                "prompt_version": PROMPT_VERSION, "temperature": a.temperature, **res,
+                "code": extract_code(res.get("text", ""))}
+
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    with open(out, "w") as f, cf.ThreadPoolExecutor(a.workers) as ex:
+        for n, row in enumerate(ex.map(work, jobs), 1):
+            f.write(json.dumps(row) + "\n")
+            f.flush()
+            if n % 5 == 0:
                 print(f"  {n}/{len(jobs)}", file=sys.stderr)
 
 

@@ -130,7 +130,7 @@ def verify_sft(inp: str = "data/sft/static.jsonl", out: str = "data/sft/verified
 
 
 @app.function(image=vllm_image, gpu=GPU, volumes={"/vol": vol}, timeout=90 * 60)  # cap the spend
-def _sample(model: str, k: int, max_tokens: int, n_tasks: int):
+def _sample(model: str, k: int, max_tokens: int, n_tasks: int, effort: str = "medium"):
     """k samples per train task from the policy with the SAME prompt used for SFT/RL."""
     from vllm import LLM, SamplingParams
 
@@ -143,7 +143,8 @@ def _sample(model: str, k: int, max_tokens: int, n_tasks: int):
     llm = LLM(model=model, max_model_len=16384)
     sp = SamplingParams(n=k, temperature=1.0, top_p=1.0, max_tokens=max_tokens)
     msgs = [[{"role": "user", "content": build_user_prompt(t)}] for t in tasks]
-    outs = llm.chat(msgs, sp)
+    # gpt-oss reasoning effort (low/medium/high) goes into the harmony system message
+    outs = llm.chat(msgs, sp, chat_template_kwargs={"reasoning_effort": effort})
     rows = []
     for t, o in zip(tasks, outs):
         for i, c in enumerate(o.outputs):
@@ -180,11 +181,11 @@ def _score(rows: list[dict]):
 
 @app.local_entrypoint()
 def pass_rates(model: str, k: int = 8, n_tasks: int = 0, max_tokens: int = 12288,
-               out: str = "data/rl/pass_rates.jsonl", shards: int = 4):
+               out: str = "data/rl/pass_rates.jsonl", shards: int = 4, effort: str = "medium"):
     """--n-tasks 20 = family-spread sample. 12k tokens: 3/20 teacher answers ran past 8k."""
     import collections
 
-    samples = _sample.remote(model, k, max_tokens, n_tasks)
+    samples = _sample.remote(model, k, max_tokens, n_tasks, effort)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     with open(out.replace(".jsonl", ".samples.jsonl"), "w") as f:  # raw answers, for diagnosis
         for r in samples:

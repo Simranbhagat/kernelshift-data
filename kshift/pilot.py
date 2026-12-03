@@ -236,7 +236,7 @@ def check_teacher(rows, tasks_by_id, device, cache_path=None, timeout_s=300) -> 
             vr = iv.verify(tasks_by_id[r["task_id"]], r["code"], tiers=("rl",), time_kernel=device == "cuda")
             rw = compute_reward(to_reward_cases(vr)) if vr.ok else None
             results.append({"task_id": r["task_id"], "family": r["family"], "sample_idx": r.get("sample_idx"),
-                            "ok": vr.ok, "error": (vr.error or "")[:200], "hack_flags": vr.hack_flags,
+                            "ok": vr.ok, "error": (vr.error or "")[:1000], "hack_flags": vr.hack_flags,
                             "reward": rw.reward if rw else 0.0, "seconds": round(vr.seconds, 1)})
         restarts = iv.restarts
     fam = collections.defaultdict(lambda: [0, 0])
