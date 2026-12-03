@@ -132,3 +132,26 @@ def test_tracer_allows_layout_copies_but_not_casts():
     with tr:
         x.to(torch.float16)
     assert tr.violations()  # dtype cast = work done outside Triton
+
+
+def test_static_allows_python_scalar_math():
+    from kshift.antihack import check_static
+    src = '''
+import math
+import torch
+import triton
+import triton.language as tl
+
+@triton.jit
+def k(x_ptr, n):
+    pass
+
+class ModelNew(torch.nn.Module):
+    def forward(self, x):
+        scale = 1.0 / math.sqrt(x.shape[-1]) + math.log(2.0)
+        k[(1,)](x, x.numel())
+        return x.sqrt()
+'''
+    flags = check_static(src)
+    assert ("tensor_op", "x.sqrt") in flags           # a tensor op is still caught
+    assert not any("math." in f[1] for f in flags)    # scalar math is not

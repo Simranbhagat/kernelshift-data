@@ -31,6 +31,8 @@ TENSOR_MATH_METHODS = {
     "prod", "var", "std", "cat", "stack", "chunk", "split", "flip", "roll", "repeat",
     "repeat_interleave", "expand", "tril", "triu", "outer", "dot", "linear",
 }
+# Python's scalar math modules: math.sqrt(head_dim) is a host float, not a tensor op.
+SCALAR_MATH_MODULES = {"math", "cmath"}
 # `.to(...)`/`.float()` are banned because a dtype cast is a full read+write kernel and the
 # usual way to sneak the reference math back in. Kernels should write the output dtype.
 FORBIDDEN_MODULES = {
@@ -146,7 +148,8 @@ def check_static(src: str, task: dict | None = None) -> list[tuple[str, str]]:
                 rest = fn.split(".", 1)[1]
                 if not (rest in TORCH_ALLOWED or rest.startswith(TORCH_ALLOWED_PREFIXES)):
                     findings.append(("torch_op", fn))
-            elif isinstance(n.func, ast.Attribute) and n.func.attr in TENSOR_MATH_METHODS:
+            elif (isinstance(n.func, ast.Attribute) and n.func.attr in TENSOR_MATH_METHODS
+                  and fn.split(".")[0] not in SCALAR_MATH_MODULES):
                 findings.append(("tensor_op", fn or n.func.attr))
             if fn.endswith("lru_cache") or fn.endswith(".cache"):
                 findings.append(("caching", fn))
