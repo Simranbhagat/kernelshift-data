@@ -37,11 +37,17 @@ def _key() -> str:
     if not k and sys.stdin.isatty():  # ask once, hidden; kept in memory only, never written
         import getpass
 
-        k = getpass.getpass("OpenRouter API key (hidden): ").strip()
-        os.environ["OPENROUTER_API_KEY"] = k  # this process only; worker threads reuse it
+        k = getpass.getpass("OpenRouter API key (hidden): ")
+    # terminals can wrap a paste in bracketed-paste markers (ESC[200~ ... ESC[201~)
+    k = k.replace("\x1b[200~", "").replace("\x1b[201~", "").strip().strip("'\"")
     if not k:
         raise SystemExit("OPENROUTER_API_KEY is not set (export it, or run in a terminal to be "
                          "prompted; never put it in a file)")
+    if not k.startswith("sk-or-"):  # never print the value itself
+        raise SystemExit(f"That doesn't look like an OpenRouter API key (expected it to start with "
+                         f"'sk-or-'; got {len(k)} characters). Create one at openrouter.ai/keys; "
+                         f"the promo code is not an API key.")
+    os.environ["OPENROUTER_API_KEY"] = k  # this process only; worker threads reuse it
     return k
 
 
@@ -127,10 +133,13 @@ def main(argv=None):
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     done = set()
-    if out.exists():  # resumable
-        for line in out.read_text().splitlines():
-            r = json.loads(line)
-            done.add((r["task_id"], r["sample_idx"]))
+    if out.exists():  # resumable; rows that errored (auth, network) are dropped and retried
+        rows = [json.loads(x) for x in out.read_text().splitlines() if x.strip()]
+        kept = [r for r in rows if not r.get("error")]
+        if len(kept) < len(rows):
+            out.write_text("".join(json.dumps(r) + "\n" for r in kept))
+            print(f"retrying {len(rows) - len(kept)} rows that errored last time", file=sys.stderr)
+        done = {(r["task_id"], r["sample_idx"]) for r in kept}
     jobs = [(t, i) for t in tasks for i in range(a.samples) if (t["task_id"], i) not in done]
     print(f"{len(jobs)} requests ({len(done)} already done)", file=sys.stderr)
 
