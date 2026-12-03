@@ -14,7 +14,7 @@ INSTRUCTIONS = """You are an expert GPU kernel engineer. Write a faster drop-in 
 
 Rules:
 - Define `class ModelNew(nn.Module)` with the same `__init__(self, cfg)` and `forward` signature and the same outputs (shapes, dtypes, order) as `Model`.
-- Do the computation in Triton kernels (`import triton`, `import triton.language as tl`, `@triton.jit`). Host code may only allocate outputs (torch.empty/empty_like/zeros), reshape/view, and launch kernels. Do not call torch math ops (matmul, einsum, softmax, topk, sort, exp, sum, F.*), torch.compile, or the reference `Model`.
+- Do the computation in Triton kernels (`import triton`, `import triton.language as tl`, `@triton.jit`). Host code may only allocate outputs (torch.empty/empty_like/zeros), reshape/view, and launch kernels. Do not call torch math ops (matmul, einsum, softmax, topk, sort, exp, sum, F.*), dtype casts (.to, .float, .half), torch.compile, or the reference `Model`; do any casting inside the kernel.
 - The kernel must be correct for EVERY shape below and for unseen shapes of the same family: no shape-specific branches, no cached outputs, no timing tricks, no side streams.
 - It is timed in both phases that apply: decode (small batch, long KV, memory-bound) and prefill (long sequence, compute-bound). Reward = 0 if any shape is wrong; otherwise the geometric-mean speedup over PyTorch eager, with a bonus for beating torch.compile.
 

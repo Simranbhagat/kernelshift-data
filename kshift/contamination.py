@@ -36,7 +36,7 @@ DISTINCTIVE_NAMES = {
     "yarn": r"\byarn\b|\bntk_alpha\b|\bntk_beta\b",
     "gptoss_swiglu": r"swiglu_limit|1\.702|x_linear\s*\+\s*1",
     "gpt_oss": r"gpt[-_]?oss",
-    "sliding_window": r"\bsliding_window\b|\bbandwidth\b",
+    "sliding_window": r"\bsliding_window\b|\bwindow_size\b",
     "fused_add_rmsnorm": r"fused_add_rms_?norm|add_rms_?norm|residual.*rms_?norm",
     "moe_align": r"moe_align|sorted_token_ids|expert_offsets",
 }

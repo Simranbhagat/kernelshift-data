@@ -277,7 +277,19 @@ type (`timing.build_baselines`, `modal run scripts/modal_app.py::baselines`) and
 
 First run (2026-12-02) of the 7 family references (all splits) against KernelBench
 levels 1-4, Dr. Kernel cold-start 8k + validation, and KernelBook:
-CONTAMINATION_RESULTS_PLACEHOLDER
+
+| source | code items scanned | flags at Jaccard >= 0.3 | name hits |
+|---|---|---|---|
+| KernelBench L1-4 | 270 | 0 | none |
+| Dr. Kernel cold-start 8k | 97,381 | 0 | sink 2, gpt-oss SwiGLU 22, sliding_window 21,135* |
+| Dr. Kernel validation | 200 | 0 | none |
+| KernelBook | 54,486 | 0 | gpt-oss SwiGLU 76, sliding_window 31 |
+
+No near-copies or similar code (threshold lowered to 0.3 for this run; 15 min on a laptop
+CPU). *The sliding_window count came from the regex also matching the word "bandwidth"
+(memory bandwidth appears in most kernel prose); the regex is fixed. The few sink / SwiGLU
+name hits are worth a manual look before release, but none share code with our references.
+The full report goes to `data/contamination_report.json` (not committed; regenerate it).
 
 ## Known risks
 
