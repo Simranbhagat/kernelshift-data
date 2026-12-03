@@ -40,6 +40,7 @@ def _key() -> str:
         k = getpass.getpass("OpenRouter API key (hidden): ")
     # terminals can wrap a paste in bracketed-paste markers (ESC[200~ ... ESC[201~)
     k = k.replace("\x1b[200~", "").replace("\x1b[201~", "").strip().strip("'\"")
+    k = "".join(k.split())  # keys never contain whitespace; copies from some pages add a space
     if not k:
         raise SystemExit("OPENROUTER_API_KEY is not set (export it, or run in a terminal to be "
                          "prompted; never put it in a file)")
