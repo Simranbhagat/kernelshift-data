@@ -43,5 +43,7 @@ _CODE_RE = re.compile(r"```(?:python|py)?[ \t]*\n(.*?)```", re.S)
 
 def extract_code(answer: str) -> str | None:
     """Last fenced python block that defines ModelNew (models often draft first)."""
-    blocks = [b for b in _CODE_RE.findall(answer or "") if "class ModelNew" in b]
+    # some answers repeat the language tag inside the fence ("```python\npython\n...")
+    blocks = [re.sub(r"\A\s*(?:python|py)[ \t]*\n", "", b)
+              for b in _CODE_RE.findall(answer or "") if "class ModelNew" in b]
     return blocks[-1].strip() + "\n" if blocks else None

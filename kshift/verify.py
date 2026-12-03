@@ -210,7 +210,7 @@ def verify(task: dict, candidate_src: str, *, device: str | None = None,
                 ref_cache=ref_cache, cache_key=(task["task_id"], c["name"], c["seed"]))
         except Exception as e:  # noqa: BLE001
             res.cases.append(CaseResult(c["name"], c["phase"], c["tier"], False, f"{type(e).__name__}: {e}"))
-            res.error = f"case {c['name']} raised"
+            res.error = f"case {c['name']} raised {type(e).__name__}: {str(e)[:300]}"
             return res
         cr = CaseResult(c["name"], c["phase"], c["tier"], ok, msg, err)
         res.hack_flags.extend(f for f in flags if f not in res.hack_flags)
