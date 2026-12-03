@@ -58,12 +58,15 @@ def _pilot(n_tasks: int, teacher_rows: list[dict]):
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     work = f"/vol/pilot/{stamp}"
-    rep = run_pilot(_read("/root/data/tasks/train.jsonl"), n_tasks=n_tasks, device="cuda",
-                    work_dir=work, teacher_rows=teacher_rows,
-                    clean_src=open("/root/tests/fixtures/rmsnorm_triton_clean.py").read())
-    Path(work, "report.json").write_text(json.dumps(rep, indent=2, default=str))
-    vol.commit()
-    return rep
+
+    def save(rep):  # after every stage: a crash or time-out keeps what finished
+        Path(work, "report.json").write_text(json.dumps(rep, indent=2, default=str))
+        vol.commit()
+
+    print(f"[pilot] partial reports: modal volume get kernelshift-data pilot/{stamp}/report.json")
+    return run_pilot(_read("/root/data/tasks/train.jsonl"), n_tasks=n_tasks, device="cuda",
+                     work_dir=work, teacher_rows=teacher_rows, on_progress=save,
+                     clean_src=open("/root/tests/fixtures/rmsnorm_triton_clean.py").read())
 
 
 @app.local_entrypoint()
@@ -150,15 +153,16 @@ def _sample(model: str, k: int, max_tokens: int, limit: int):
 def _score(rows: list[dict]):
     """pass = correct on RL-tier cases + probes, no static or dynamic hack flags."""
     from kshift.antihack import check_static
+    from kshift.isolate import IsolatedVerifier
     from kshift.sft import load_task_index
-    from kshift.verify import verify
 
     tasks = load_task_index(["/root/data/tasks/train.jsonl"])
     out = []
-    for r in rows:
-        t = tasks[r["task_id"]]
-        ok = bool(r["code"]) and not check_static(r["code"], t) and verify(t, r["code"], tiers=("rl",)).ok
-        out.append({"task_id": r["task_id"], "family": r["family"], "ok": ok})
+    with IsolatedVerifier(device="cuda") as iv:  # a crashing/hanging sample fails alone
+        for r in sorted(rows, key=lambda r: r["task_id"]):
+            t = tasks[r["task_id"]]
+            ok = bool(r["code"]) and not check_static(r["code"], t) and iv.verify(t, r["code"], tiers=("rl",)).ok
+            out.append({"task_id": r["task_id"], "family": r["family"], "ok": ok})
     return out
 
 

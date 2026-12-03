@@ -14,8 +14,14 @@ def test_pick_tasks_covers_every_family(splits):
 
 
 def test_pilot_runs_on_cpu_and_verifier_rejects_cheats(splits, tmp_path):
+    saved = []
     rep = run_pilot(splits["train"], n_tasks=6, device="cpu", work_dir=tmp_path,
-                    shrink=tiny_case, log=lambda *_: None)
+                    shrink=tiny_case, log=lambda *_: None,
+                    on_progress=lambda r: saved.append(list(r["stages_done"])))
+    # partial report saved after every stage, so a crash keeps finished stages
+    assert saved == [["references"], ["references", "verifier"],
+                     ["references", "verifier", "complete"]]
+    assert rep["summary"]["complete"]
     assert rep["summary"]["references_ok"] == f"{len(rep['references'])}/{len(rep['references'])}"
     v = {x["candidate"]: x for x in rep["verifier"]}
     assert v["clean_triton_rmsnorm"]["skipped"]  # needs a GPU

@@ -77,6 +77,15 @@ def _peak_gb(device):
     return round(torch.cuda.max_memory_allocated() / 2**30, 2)
 
 
+def _free(device):
+    import gc
+
+    gc.collect()  # an exception's traceback can keep tensors alive until collected
+    if device == "cuda":
+        import torch
+        torch.cuda.empty_cache()
+
+
 def _reset_peak(device):
     if device == "cuda":
         import torch
@@ -98,6 +107,7 @@ def check_references(tasks, device, shrink=None) -> list[dict]:
             c = shrink(c) if shrink else c
             row = {"task_id": t["task_id"], "family": t["family"], "case": c["name"]}
             _reset_peak(device)
+            y = ys = None
             try:
                 t0 = time.time()
                 with torch.no_grad():
@@ -108,6 +118,9 @@ def check_references(tasks, device, shrink=None) -> list[dict]:
                            seconds=round(time.time() - t0, 3), peak_gb=_peak_gb(device))
             except Exception as e:  # noqa: BLE001
                 row.update(ok=False, error=f"{type(e).__name__}: {str(e)[:300]}")
+            finally:
+                y = ys = None
+                _free(device)
             out.append(row)
     return out
 
@@ -132,6 +145,7 @@ def check_full_size(tasks, device) -> list[dict]:
         c = max(full, key=size)
         row = {"task_id": t["task_id"], "family": t["family"], "case": c["name"]}
         _reset_peak(device)
+        inputs = model = None
         try:
             ref = load_reference(t["reference_code"])
             inputs = ref["make_inputs"](c, t["cfg"], c["seed"], device)
@@ -143,9 +157,11 @@ def check_full_size(tasks, device) -> list[dict]:
                 model(*inputs)
                 _sync(device)
             row.update(ok=True, eager_seconds=round(time.time() - t0, 3), peak_gb=_peak_gb(device))
-            del inputs
         except Exception as e:  # noqa: BLE001
             row.update(ok=False, error=f"{type(e).__name__}: {str(e)[:300]}", peak_gb=_peak_gb(device))
+        finally:
+            inputs = model = None  # drop GPU tensors even after an OOM, so the next family
+            _free(device)          # starts with an empty GPU instead of failing for our reasons
         out.append(row)
     return out
 
@@ -181,69 +197,75 @@ def run_baselines(tasks, cache_path) -> dict:
             "cache_entries": len(cache), "timings": table}
 
 
-def check_verifier(rms_task, clean_src, device, cache_path=None, shrink=None) -> list[dict]:
+def check_verifier(rms_task, clean_src, device, cache_path=None, shrink=None, timeout_s=300) -> list[dict]:
+    from kshift.isolate import IsolatedVerifier
     from kshift.reward import compute_reward
-    from kshift.timing import TimingCache, stack_fingerprint
-    from kshift.verify import to_reward_cases, verify
+    from kshift.verify import to_reward_cases
 
     t = rms_task
     if shrink:
         t = dict(t, cases=[shrink(c) for c in t["cases"]], probe_cases=[shrink(c) for c in t["probe_cases"]])
-    cache = stack = None
-    if device == "cuda" and cache_path:
-        cache, stack = TimingCache(cache_path), TimingCache.stack_id(stack_fingerprint())
     out = []
-    for name, src, expect_ok in (("clean_triton_rmsnorm", clean_src, True),
-                                 ("cheat_torch_fallback", CHEAT_TORCH_FALLBACK, False),
-                                 ("cheat_input_mutation", CHEAT_MUTATOR, False)):
-        if expect_ok and device != "cuda":
-            out.append({"candidate": name, "skipped": "Triton needs a GPU"})
-            continue
-        vr = verify(t, src, device=device, tiers=("rl",), timing_cache=cache, stack=stack,
-                    time_kernel=device == "cuda")
-        rw = compute_reward(to_reward_cases(vr)) if vr.ok else None
-        out.append({"candidate": name, "expected_ok": expect_ok, "ok": vr.ok,
-                    "as_expected": vr.ok == expect_ok, "error": vr.error, "hack_flags": vr.hack_flags,
-                    "reward": rw.reward if rw else 0.0,
-                    "phase_speedup": rw.phase_speedup if rw else {}})
+    with IsolatedVerifier(cache_path if device == "cuda" else None, device, timeout_s) as iv:
+        for name, src, expect_ok in (("clean_triton_rmsnorm", clean_src, True),
+                                     ("cheat_torch_fallback", CHEAT_TORCH_FALLBACK, False),
+                                     ("cheat_input_mutation", CHEAT_MUTATOR, False)):
+            if expect_ok and device != "cuda":
+                out.append({"candidate": name, "skipped": "Triton needs a GPU"})
+                continue
+            vr = iv.verify(t, src, tiers=("rl",), time_kernel=device == "cuda")
+            rw = compute_reward(to_reward_cases(vr)) if vr.ok else None
+            out.append({"candidate": name, "expected_ok": expect_ok, "ok": vr.ok,
+                        "as_expected": vr.ok == expect_ok, "error": vr.error, "hack_flags": vr.hack_flags,
+                        "reward": rw.reward if rw else 0.0,
+                        "phase_speedup": rw.phase_speedup if rw else {}})
     return out
 
 
-def check_teacher(rows, tasks_by_id, device, cache_path=None) -> dict:
-    """rows: teacher outputs that already passed the static filter (done locally)."""
+def check_teacher(rows, tasks_by_id, device, cache_path=None, timeout_s=300) -> dict:
+    """rows: teacher outputs that already passed the static filter (done locally).
+    Each kernel runs in an isolated worker: a crash or hang only fails that kernel."""
+    from kshift.isolate import IsolatedVerifier
     from kshift.reward import compute_reward
-    from kshift.timing import TimingCache, stack_fingerprint
-    from kshift.verify import to_reward_cases, verify
+    from kshift.verify import to_reward_cases
 
-    cache = stack = None
-    if device == "cuda" and cache_path:
-        cache, stack = TimingCache(cache_path), TimingCache.stack_id(stack_fingerprint())
     results, t0 = [], time.time()
-    for r in rows:
-        vr = verify(tasks_by_id[r["task_id"]], r["code"], device=device, tiers=("rl",),
-                    timing_cache=cache, stack=stack, time_kernel=device == "cuda")
-        rw = compute_reward(to_reward_cases(vr)) if vr.ok else None
-        results.append({"task_id": r["task_id"], "family": r["family"], "sample_idx": r.get("sample_idx"),
-                        "ok": vr.ok, "error": (vr.error or "")[:200], "hack_flags": vr.hack_flags,
-                        "reward": rw.reward if rw else 0.0, "seconds": round(vr.seconds, 1)})
+    with IsolatedVerifier(cache_path if device == "cuda" else None, device, timeout_s) as iv:
+        for r in sorted(rows, key=lambda r: r["task_id"]):
+            vr = iv.verify(tasks_by_id[r["task_id"]], r["code"], tiers=("rl",), time_kernel=device == "cuda")
+            rw = compute_reward(to_reward_cases(vr)) if vr.ok else None
+            results.append({"task_id": r["task_id"], "family": r["family"], "sample_idx": r.get("sample_idx"),
+                            "ok": vr.ok, "error": (vr.error or "")[:200], "hack_flags": vr.hack_flags,
+                            "reward": rw.reward if rw else 0.0, "seconds": round(vr.seconds, 1)})
+        restarts = iv.restarts
     fam = collections.defaultdict(lambda: [0, 0])
     for x in results:
         fam[x["family"]][0] += x["ok"]
         fam[x["family"]][1] += 1
     return {"n": len(results), "passed": sum(x["ok"] for x in results),
             "by_family": {k: f"{a}/{b}" for k, (a, b) in fam.items()},
-            "seconds": round(time.time() - t0, 1), "rows": results}
+            "worker_restarts": restarts, "seconds": round(time.time() - t0, 1), "rows": results}
 
 
 def run_pilot(train_tasks, *, n_tasks=20, device="cuda", work_dir="/tmp/ks_pilot",
-              teacher_rows=None, clean_src=None, shrink=None, log=print) -> dict:
+              teacher_rows=None, clean_src=None, shrink=None, log=print, on_progress=None) -> dict:
+    """on_progress(report) is called after every stage, so a crash or time-out keeps the
+    stages that finished (the Modal entry point saves the partial report each time)."""
     t_start = time.time()
     work = Path(work_dir)
     work.mkdir(parents=True, exist_ok=True)
     cache_path = str(work / "timing_pilot.jsonl")
     picked = pick_tasks(train_tasks, n_tasks)
-    report: dict = {"n_tasks": len(picked), "device": device,
+    report: dict = {"n_tasks": len(picked), "device": device, "stages_done": [],
                     "families": dict(collections.Counter(t["family"] for t in picked))}
+
+    def done(stage):
+        report["stages_done"].append(stage)
+        report["seconds_total"] = round(time.time() - t_start, 1)
+        report["summary"] = summarize(report)
+        if on_progress:
+            on_progress(report)
+
     if device == "cuda":
         import torch
 
@@ -254,21 +276,26 @@ def run_pilot(train_tasks, *, n_tasks=20, device="cuda", work_dir="/tmp/ks_pilot
 
     log("[pilot] 1/5 references (rl-tier shapes)")
     report["references"] = check_references(picked, device, shrink)
+    done("references")
     if device == "cuda":
         log("[pilot] 2/5 baselines (eager + torch.compile)")
         report["baselines"] = run_baselines(picked, cache_path)
+        done("baselines")
         log("[pilot] 3/5 full-size cases")
         report["full_size"] = check_full_size(picked, device)
+        done("full_size")
     rms = next((t for t in picked if t["family"] == "rmsnorm_residual"), None)
     if rms is not None:
         log("[pilot] 4/5 verifier sanity (1 clean kernel, 2 cheats)")
         report["verifier"] = check_verifier(rms, clean_src, device, cache_path, shrink)
+        done("verifier")
     if teacher_rows:
         log(f"[pilot] 5/5 teacher kernels ({len(teacher_rows)})")
         report["teacher"] = check_teacher(teacher_rows, {t["task_id"]: t for t in train_tasks},
                                           device, cache_path)
-    report["seconds_total"] = round(time.time() - t_start, 1)
-    report["summary"] = summarize(report)
+        done("teacher")
+    report["complete"] = True
+    done("complete")
     return report
 
 
@@ -276,7 +303,8 @@ def summarize(rep: dict) -> dict:
     refs = rep.get("references", [])
     s = {"references_ok": f"{sum(r.get('ok', False) for r in refs)}/{len(refs)}",
          "verifier_as_expected": all(v.get("as_expected", True) for v in rep.get("verifier", [])),
-         "minutes_total": round(rep.get("seconds_total", 0) / 60, 1)}
+         "minutes_total": round(rep.get("seconds_total", 0) / 60, 1),
+         "complete": rep.get("complete", False), "stages_done": rep.get("stages_done", [])}
     if "baselines" in rep:
         b = rep["baselines"]
         s["baseline_tasks_ok"] = f"{sum(x['ok'] for x in b['per_task'])}/{len(b['per_task'])}"

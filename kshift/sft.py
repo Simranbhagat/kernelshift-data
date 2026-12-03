@@ -73,43 +73,40 @@ def stage_static(raw_rows: list[dict], tasks: dict[str, dict]) -> tuple[list[dic
 
 # ----------------------------------------------------------------------------- verify (GPU)
 def verify_rows(rows: list[dict], tasks: dict[str, dict], timing_cache_path: str,
-                expand_siblings: int = 0) -> list[dict]:
+                expand_siblings: int = 0, timeout_s: float = 600.0) -> list[dict]:
     """GPU. For each candidate, verify on its task (all tiers) and optionally on up to
     `expand_siblings` other train suites of the same variant (kernels are meant to be
     shape-generic, so this both strengthens the correctness filter and yields more rows)."""
+    from kshift.isolate import IsolatedVerifier
     from kshift.timing import TimingCache, stack_fingerprint
-    from kshift.verify import to_reward_cases, verify
+    from kshift.verify import to_reward_cases
 
-    cache = TimingCache(timing_cache_path)
-    stack = TimingCache.stack_id(stack_fingerprint())
+    stack = TimingCache.stack_id(stack_fingerprint())  # provenance: which GPU/software stack
     by_variant = collections.defaultdict(list)
     for t in tasks.values():
         if t["split"] == "train":
             by_variant[(t["family"], json.dumps(t["variant"], sort_keys=True))].append(t)
     out = []
-    ref_cache: dict = {}
-    current_task = None
-    # group by task so each task's reference outputs are computed once and then freed
-    for r in sorted(rows, key=lambda r: r["task_id"]):
-        if r["task_id"] != current_task:
-            ref_cache.clear()
-            current_task = r["task_id"]
-        t = tasks[r["task_id"]]
-        targets = [t] + [s for s in by_variant[(t["family"], json.dumps(t["variant"], sort_keys=True))]
-                         if s["task_id"] != t["task_id"]][:expand_siblings]
-        for tt in targets:
-            vr = verify(tt, r["code"], tiers=("rl", "full"), timing_cache=cache, stack=stack,
-                        time_kernel=True, ref_cache=ref_cache if tt is t else None)
-            res = compute_reward(to_reward_cases(vr)) if vr.ok else None
-            out.append({**r, "task_id": tt["task_id"], "verified_on": tt["task_id"],
-                        "sibling_of": r["task_id"] if tt is not t else None,
-                        "ok": vr.ok, "error": vr.error, "hack_flags": vr.hack_flags,
-                        "reward": res.reward if res else 0.0,
-                        "phase_speedup": res.phase_speedup if res else {},
-                        "vs_compile": res.vs_compile if res else None,
-                        "cases": [c.__dict__ for c in vr.cases], "stack": stack})
-            if not vr.ok:
-                break  # failed on its own task or a sibling: drop the whole kernel
+    # Each kernel runs in an isolated worker (time limit; a crash or a broken CUDA context
+    # only fails that kernel). Rows are grouped by task so the worker computes each task's
+    # reference outputs once.
+    with IsolatedVerifier(timing_cache_path, device="cuda", timeout_s=timeout_s) as iv:
+        for r in sorted(rows, key=lambda r: r["task_id"]):
+            t = tasks[r["task_id"]]
+            targets = [t] + [s for s in by_variant[(t["family"], json.dumps(t["variant"], sort_keys=True))]
+                             if s["task_id"] != t["task_id"]][:expand_siblings]
+            for tt in targets:
+                vr = iv.verify(tt, r["code"], tiers=("rl", "full"), time_kernel=True)
+                res = compute_reward(to_reward_cases(vr)) if vr.ok else None
+                out.append({**r, "task_id": tt["task_id"], "verified_on": tt["task_id"],
+                            "sibling_of": r["task_id"] if tt is not t else None,
+                            "ok": vr.ok, "error": vr.error, "hack_flags": vr.hack_flags,
+                            "reward": res.reward if res else 0.0,
+                            "phase_speedup": res.phase_speedup if res else {},
+                            "vs_compile": res.vs_compile if res else None,
+                            "cases": [c.__dict__ for c in vr.cases], "stack": stack})
+                if not vr.ok:
+                    break  # failed on its own task or a sibling: drop the whole kernel
     return out
 
 
