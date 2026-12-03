@@ -40,8 +40,8 @@ def _static_passes(teacher_file: Path) -> int:
 
 
 def _modal_check(teacher_file: Path, out: Path, log: Path) -> dict:
-    if out.exists():  # resumable: a finished check is not paid for twice
-        return json.loads(out.read_text())
+    if out.exists() and out.stat().st_mtime > teacher_file.stat().st_mtime:
+        return json.loads(out.read_text())  # resumable: a check of unchanged answers is reused
     if _static_passes(teacher_file) == 0:  # nothing to put on the GPU; don't pay for a pilot run
         return {}
     env = {k: v for k, v in os.environ.items() if k != "OPENROUTER_API_KEY"}
@@ -51,6 +51,10 @@ def _modal_check(teacher_file: Path, out: Path, log: Path) -> dict:
                         "--teacher", str(teacher_file), "--out", str(out)],
                        cwd=ROOT, env=env, stdout=f, stderr=subprocess.STDOUT, check=False)
     return json.loads(out.read_text()) if out.exists() else {}
+
+
+def _has_api_errors(path: Path) -> bool:
+    return any(json.loads(x).get("error") for x in path.open() if x.strip())
 
 
 def _ok_tasks(report: dict) -> set[str]:
@@ -75,7 +79,7 @@ def run_model(model: str, n: int, log) -> dict:
     log(f"{model}: GPU check 1")
     rep1 = _modal_check(raw, d / "report_raw.json", d / "modal_raw.log")
     log(f"{model}: retry with error messages")
-    if not fix.exists():
+    if not fix.exists() or _has_api_errors(fix) or fix.stat().st_mtime < raw.stat().st_mtime:
         rep_arg = ["--report", str(d / "report_raw.json")] if (d / "report_raw.json").exists() else []
         teacher.main([*tasks_arg, "--repair-from", str(raw), *rep_arg, "--out", str(fix)])
     log(f"{model}: GPU check 2")
