@@ -130,17 +130,16 @@ def verify_sft(inp: str = "data/sft/static.jsonl", out: str = "data/sft/verified
 
 
 @app.function(image=vllm_image, gpu=GPU, volumes={"/vol": vol}, timeout=90 * 60)  # cap the spend
-def _sample(model: str, k: int, max_tokens: int, limit: int):
+def _sample(model: str, k: int, max_tokens: int, n_tasks: int):
     """k samples per train task from the policy with the SAME prompt used for SFT/RL."""
     from vllm import LLM, SamplingParams
 
+    from kshift.pilot import pick_tasks
     from kshift.prompts import build_user_prompt, extract_code
 
-    from kshift.pilot import pick_tasks
-
     tasks = _read("/root/data/tasks/train.jsonl")
-    if limit:  # same family-spread sample as the pilot and the teacher check
-        tasks = pick_tasks(tasks, limit)
+    if n_tasks:  # same family-spread sample as the pilot and the teacher check
+        tasks = pick_tasks(tasks, n_tasks)
     llm = LLM(model=model, max_model_len=16384)
     sp = SamplingParams(n=k, temperature=1.0, top_p=1.0, max_tokens=max_tokens)
     msgs = [[{"role": "user", "content": build_user_prompt(t)}] for t in tasks]
@@ -149,7 +148,8 @@ def _sample(model: str, k: int, max_tokens: int, limit: int):
     for t, o in zip(tasks, outs):
         for i, c in enumerate(o.outputs):
             rows.append({"task_id": t["task_id"], "family": t["family"], "sample_idx": i,
-                         "code": extract_code(c.text)})
+                         "finish_reason": c.finish_reason, "n_tokens": len(c.token_ids),
+                         "text": c.text, "code": extract_code(c.text)})
     return rows
 
 
@@ -165,24 +165,50 @@ def _score(rows: list[dict]):
     with IsolatedVerifier(device="cuda") as iv:  # a crashing/hanging sample fails alone
         for r in sorted(rows, key=lambda r: r["task_id"]):
             t = tasks[r["task_id"]]
-            ok = bool(r["code"]) and not check_static(r["code"], t) and iv.verify(t, r["code"], tiers=("rl",)).ok
-            out.append({"task_id": r["task_id"], "family": r["family"], "ok": ok})
+            why = "" if r["code"] else ("cut_off" if r.get("finish_reason") == "length" else "no_code")
+            flags = check_static(r["code"], t) if r["code"] else []
+            if not why and flags:
+                why = "static:" + ",".join(sorted({f[0] for f in flags}))
+            if not why:
+                v = iv.verify(t, r["code"], tiers=("rl",))
+                why = "" if v.ok else (("hack:" + ",".join(v.hack_flags)) if v.hack_flags
+                                      else ("wrong:" + (v.error or "incorrect output")))[:200]
+            out.append({"task_id": r["task_id"], "family": r["family"], "sample_idx": r["sample_idx"],
+                        "ok": not why, "why": why})
     return out
 
 
 @app.local_entrypoint()
-def pass_rates(model: str, k: int = 8, max_tokens: int = 12288,  # teacher pilot: 3/20 answers > 8k limit: int = 0,
+def pass_rates(model: str, k: int = 8, n_tasks: int = 0, max_tokens: int = 12288,
                out: str = "data/rl/pass_rates.jsonl", shards: int = 4):
-    samples = _sample.remote(model, k, max_tokens, limit)
-    chunks = [samples[i::shards] for i in range(shards)]
+    """--n-tasks 20 = family-spread sample. 12k tokens: 3/20 teacher answers ran past 8k."""
+    import collections
+
+    samples = _sample.remote(model, k, max_tokens, n_tasks)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    with open(out.replace(".jsonl", ".samples.jsonl"), "w") as f:  # raw answers, for diagnosis
+        for r in samples:
+            f.write(json.dumps(r) + "\n")
+    slim = [{k_: r[k_] for k_ in ("task_id", "family", "sample_idx", "finish_reason", "code")}
+            for r in samples]
+    chunks = [slim[i::shards] for i in range(shards)]
     agg: dict[str, dict] = {}
+    whys: collections.Counter = collections.Counter()
     for part in _score.map(chunks):
         for r in part:
-            a = agg.setdefault(r["task_id"], {"task_id": r["task_id"], "family": r["family"], "passes": 0, "n": 0})
+            a = agg.setdefault(r["task_id"], {"task_id": r["task_id"], "family": r["family"],
+                                              "passes": 0, "n": 0, "why": []})
             a["passes"] += int(r["ok"])
             a["n"] += 1
-    Path(out).parent.mkdir(parents=True, exist_ok=True)
+            a["why"].append(r["why"])
+            whys[r["why"].split(":")[0] if r["why"] else "PASS"] += 1
     with open(out, "w") as f:
         for a in agg.values():
             f.write(json.dumps(a) + "\n")
+    fam = collections.defaultdict(lambda: [0, 0])
+    for a in agg.values():
+        fam[a["family"]][0] += a["passes"]
+        fam[a["family"]][1] += a["n"]
+    print("pass by family:", {k_: f"{p}/{n}" for k_, (p, n) in fam.items()})
+    print("outcomes:", dict(whys))
     print(f"wrote {len(agg)} task pass rates -> {out}")
