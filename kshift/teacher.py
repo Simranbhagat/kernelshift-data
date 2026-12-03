@@ -108,8 +108,9 @@ def main(argv=None):
                 seen.add(k)
                 keep.append(t)
         tasks = keep
-    if a.limit:
-        tasks = tasks[: a.limit]
+    if a.limit:  # spread across families (the file is sorted by family, so [:N] is one family)
+        from kshift.pilot import pick_tasks
+        tasks = pick_tasks(tasks, a.limit)
     if a.dry_run:
         p = build_user_prompt(tasks[0])
         print(p)

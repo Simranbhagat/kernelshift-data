@@ -136,7 +136,11 @@ def _sample(model: str, k: int, max_tokens: int, limit: int):
 
     from kshift.prompts import build_user_prompt, extract_code
 
-    tasks = _read("/root/data/tasks/train.jsonl")[: limit or None]
+    from kshift.pilot import pick_tasks
+
+    tasks = _read("/root/data/tasks/train.jsonl")
+    if limit:  # same family-spread sample as the pilot and the teacher check
+        tasks = pick_tasks(tasks, limit)
     llm = LLM(model=model, max_model_len=16384)
     sp = SamplingParams(n=k, temperature=1.0, top_p=1.0, max_tokens=max_tokens)
     msgs = [[{"role": "user", "content": build_user_prompt(t)}] for t in tasks]
@@ -168,7 +172,7 @@ def _score(rows: list[dict]):
 
 @app.local_entrypoint()
 def pass_rates(model: str, k: int = 8, max_tokens: int = 8192, limit: int = 0,
-               out: str = "data/rl/pass_rates.jsonl", shards: int = 8):
+               out: str = "data/rl/pass_rates.jsonl", shards: int = 4):
     samples = _sample.remote(model, k, max_tokens, limit)
     chunks = [samples[i::shards] for i in range(shards)]
     agg: dict[str, dict] = {}
