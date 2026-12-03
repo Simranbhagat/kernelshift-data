@@ -1,0 +1,36 @@
+{
+  "heldout_family": {
+    "cases": 128,
+    "per_family": {
+      "attn_swa": 32
+    },
+    "rl_tier_cases": 71,
+    "tasks": 32
+  },
+  "heldout_shapes": {
+    "cases": 344,
+    "per_family": {
+      "attn_decode": 16,
+      "attn_prefill": 16,
+      "moe_route": 12,
+      "mxfp4_matmul": 12,
+      "rmsnorm_residual": 12,
+      "rope": 8
+    },
+    "rl_tier_cases": 267,
+    "tasks": 76
+  },
+  "train": {
+    "cases": 1968,
+    "per_family": {
+      "attn_decode": 80,
+      "attn_prefill": 80,
+      "moe_route": 72,
+      "mxfp4_matmul": 72,
+      "rmsnorm_residual": 72,
+      "rope": 48
+    },
+    "rl_tier_cases": 1728,
+    "tasks": 424
+  }
+}

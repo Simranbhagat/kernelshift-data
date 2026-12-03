@@ -1,0 +1,13 @@
+.venv/
+__pycache__/
+.pytest_cache/
+*.pyc
+# downloaded third-party data: never committed or redistributed (see spec/sources.yaml)
+data/external/
+# teacher outputs / verification results: publish deliberately after review, not by accident
+data/sft/raw/
+data/sft/*.jsonl
+data/rl/*.jsonl
+data/timing/*.jsonl
+.env
+*.key

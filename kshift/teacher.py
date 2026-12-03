@@ -1,0 +1,151 @@
+"""Collect teacher kernels from a frontier model via OpenRouter.
+
+    export OPENROUTER_API_KEY=...        # read from the environment only; never written anywhere
+    python -m kshift.teacher --tasks data/tasks/train.jsonl --model <openrouter-model-id> \
+        --samples 4 --out data/sft/raw/<model-slug>.jsonl [--dry-run] [--limit 5]
+
+Output rows (one per sample): task_id, model, prompt_version, prompt_sha256, temperature,
+sample_idx, response text, extracted code, usage, latency. No headers, no key, no request
+ids that could identify the account are stored.
+
+LICENSE NOTE: the teacher's terms of use decide whether its outputs may train another
+model and be published. See DATA.md "Teacher choice"; prefer open-weight teachers
+(gpt-oss-120b: Apache-2.0; DeepSeek / Qwen: check the current model license).
+Only the train split is ever sent to a teacher (held-out splits stay unseen).
+"""
+from __future__ import annotations
+
+import argparse
+import concurrent.futures as cf
+import hashlib
+import json
+import os
+import random
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from kshift.prompts import PROMPT_VERSION, build_user_prompt, extract_code
+
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+
+def _key() -> str:
+    k = os.environ.get("OPENROUTER_API_KEY", "")
+    if not k:
+        raise SystemExit("OPENROUTER_API_KEY is not set (export it in your shell; never put it in a file)")
+    return k
+
+
+def call_openrouter(model: str, prompt: str, temperature: float, max_tokens: int,
+                    timeout: float = 600, retries: int = 4) -> dict:
+    body = json.dumps({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+    }).encode()
+    for attempt in range(retries + 1):
+        req = urllib.request.Request(OPENROUTER_URL, data=body, method="POST", headers={
+            "Authorization": f"Bearer {_key()}",
+            "Content-Type": "application/json",
+            "X-Title": "kernelshift-data",
+        })
+        try:
+            t0 = time.time()
+            with urllib.request.urlopen(req, timeout=timeout) as r:
+                data = json.loads(r.read())
+            msg = data["choices"][0]["message"]
+            return {"text": msg.get("content") or "", "reasoning": msg.get("reasoning") or "",
+                    "usage": data.get("usage", {}), "latency_s": round(time.time() - t0, 2),
+                    "finish_reason": data["choices"][0].get("finish_reason")}
+        except urllib.error.HTTPError as e:
+            # never echo request headers; the body of an error response is safe to show
+            if e.code in (429, 500, 502, 503, 504) and attempt < retries:
+                time.sleep(2 ** attempt + random.random())
+                continue
+            return {"error": f"HTTP {e.code}: {e.read()[:300].decode(errors='replace')}"}
+        except (urllib.error.URLError, TimeoutError) as e:
+            if attempt < retries:
+                time.sleep(2 ** attempt + random.random())
+                continue
+            return {"error": f"{type(e).__name__}: {e}"}
+    return {"error": "exhausted retries"}
+
+
+def load_tasks(path, split_required="train") -> list[dict]:
+    tasks = [json.loads(line) for line in open(path) if line.strip()]
+    bad = [t["task_id"] for t in tasks if t["split"] != split_required]
+    if bad:
+        raise SystemExit(f"refusing: {len(bad)} non-{split_required} tasks (held-out must stay unseen)")
+    return tasks
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--tasks", required=True)
+    ap.add_argument("--model", required=True, help="OpenRouter model id")
+    ap.add_argument("--samples", type=int, default=4)
+    ap.add_argument("--temperature", type=float, default=0.8)
+    ap.add_argument("--max-tokens", type=int, default=12000)
+    ap.add_argument("--workers", type=int, default=8)
+    ap.add_argument("--limit", type=int, default=0, help="only the first N tasks")
+    ap.add_argument("--one-per-variant", action="store_true",
+                    help="prompt only the first suite of each variant (saves cost; kernels are "
+                         "shape-generic so they are verified on sibling suites later)")
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--dry-run", action="store_true", help="print one prompt and exit")
+    a = ap.parse_args(argv)
+
+    tasks = load_tasks(a.tasks)
+    if a.one_per_variant:
+        seen, keep = set(), []
+        for t in tasks:
+            k = (t["family"], json.dumps(t["variant"], sort_keys=True))
+            if k not in seen:
+                seen.add(k)
+                keep.append(t)
+        tasks = keep
+    if a.limit:
+        tasks = tasks[: a.limit]
+    if a.dry_run:
+        p = build_user_prompt(tasks[0])
+        print(p)
+        print(f"\n[{len(tasks)} tasks x {a.samples} samples; prompt ~{len(p)//4} tokens]", file=sys.stderr)
+        return
+    _key()  # fail fast
+
+    out = Path(a.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if out.exists():  # resumable
+        for line in out.read_text().splitlines():
+            r = json.loads(line)
+            done.add((r["task_id"], r["sample_idx"]))
+    jobs = [(t, i) for t in tasks for i in range(a.samples) if (t["task_id"], i) not in done]
+    print(f"{len(jobs)} requests ({len(done)} already done)", file=sys.stderr)
+
+    def work(job):
+        t, i = job
+        prompt = build_user_prompt(t)
+        r = call_openrouter(a.model, prompt, a.temperature, a.max_tokens)
+        return {
+            "task_id": t["task_id"], "family": t["family"], "sample_idx": i,
+            "teacher": a.model, "prompt_version": PROMPT_VERSION,
+            "prompt_sha256": hashlib.sha256(prompt.encode()).hexdigest(),
+            "temperature": a.temperature, **r,
+            "code": extract_code(r.get("text", "")),
+        }
+
+    with open(out, "a") as f, cf.ThreadPoolExecutor(a.workers) as ex:
+        for n, row in enumerate(ex.map(work, jobs), 1):
+            f.write(json.dumps(row) + "\n")
+            f.flush()
+            if n % 20 == 0:
+                print(f"  {n}/{len(jobs)}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

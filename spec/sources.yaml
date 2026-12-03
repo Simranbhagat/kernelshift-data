@@ -1,0 +1,69 @@
+# External sources: what each is, its license, and how KernelShift may use it.
+# use: train   = may appear in SFT data (after our filters)
+#      contam  = only used to CHECK for overlap; never trained on, never redistributed
+#      ref     = code we derive references from (attribution required)
+# Licenses were read from the source on 2026-12-02; re-check before release.
+sources:
+  gpt-oss:
+    url: https://github.com/openai/gpt-oss
+    revision: 277020131d524f06bed5f66b694a92ed7f6e5224
+    license: Apache-2.0
+    use: ref
+    note: Reference math for all families (torch/model.py, torch/weights.py, triton/attention.py). Attribute in NOTICE.
+
+  kernelgym:
+    url: https://github.com/hkust-nlp/KernelGYM
+    revision: 3a84417f8c0efaadb215ef638b37d12e71ed20f3
+    license: Apache-2.0 (README; some files carry Bytedance Apache-2.0 headers)
+    use: ref
+    note: Task format (Model / get_inputs / get_init_inputs / get_cases). No code copied.
+
+  kernelbench:
+    url: https://huggingface.co/datasets/ScalingIntelligence/KernelBench
+    repo: https://github.com/ScalingIntelligence/KernelBench
+    revision: ca1464e5d472
+    license: MIT (GitHub repo LICENSE; the HF card declares none)
+    files: [data/level_1-00000-of-00001.parquet, data/level_2-00000-of-00001.parquet,
+            data/level_3-00000-of-00001.parquet, data/level_4-00000-of-00001.parquet]
+    use: contam
+    note: Likely eval set for prior work; must never leak into our train data.
+
+  drkernel-coldstart-8k:
+    url: https://huggingface.co/datasets/hkust-nlp/drkernel-coldstart-8k
+    revision: cba0ef06a5b1
+    license: MIT (HF card)
+    files: [drkernel-coldstart-8k.parquet]
+    use: contam   # optionally train (see DATA.md "Public data"); off by default
+    note: Dr. Kernel SFT cold-start. Prior work we must stay distinct from; MIT allows reuse but
+      mixing it in would blur the comparison, and its teacher provenance is not documented.
+
+  drkernel-rl-data:
+    url: https://huggingface.co/datasets/hkust-nlp/drkernel-rl-data
+    revision: f715c601f21e
+    license: MIT (HF card)
+    files: [cuda_llm_rl_thinking_1025.parquet]
+    use: contam
+    note: 418 MB; prompts only (no verified kernels). Contamination check only.
+
+  drkernel-validation:
+    url: https://huggingface.co/datasets/hkust-nlp/drkernel-validation-data
+    revision: b0f99c544a5a
+    license: MIT (HF card)
+    files: [validation_data_thinking.parquet]
+    use: contam
+
+  kernelbook:
+    url: https://huggingface.co/datasets/GPUMODE/KernelBook
+    revision: b76504d85f7f
+    license: "June 9 Researcher Reciprocity License v1.0 (Open RAIL-D style + use restriction)"
+    files: [dataset_permissive.parquet]
+    use: contam
+    note: NOT permissive despite the file name -- the 2026 license adds a use-based restriction
+      on training. Do not train on it without reading Attachment A with the team. The Triton
+      side is TorchInductor output, low value for hand-written fused kernels anyway.
+
+  kernelbot-data:
+    url: https://huggingface.co/datasets/GPUMODE/kernelbot-data
+    license: "June 9 Researcher Reciprocity License v1.0"
+    use: none
+    note: Same restriction as KernelBook; mostly AMD competition submissions. Skipped.

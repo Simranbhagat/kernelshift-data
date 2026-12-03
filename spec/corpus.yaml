@@ -1,0 +1,150 @@
+# KernelShift task corpus spec (v1). Read by kshift/corpus.py.
+#
+# A TASK = (family, variant, shape suite). Every task carries its own decode and/or
+# prefill cases, a seed, and tolerances. The reference code shown to the model is the
+# family source file + an appended task block (KernelBench/KernelGym convention:
+# class Model, get_init_inputs(), get_inputs(); plus get_cases() for multi-shape).
+#
+# Model constants: gpt-oss-20b / 120b (openai/gpt-oss gpt_oss/torch/model.py ModelConfig).
+version: 1
+corpus_seed: 20261201
+
+model:
+  hidden: 2880
+  head_dim: 64
+  n_heads: 64
+  n_kv_heads: 8
+  sliding_window: 128
+  experts_20b: 32
+  experts_120b: 128
+  top_k: 4
+  intermediate: 2880
+  rope_theta: 150000.0
+  rope_scaling_factor: 32.0
+  rope_ntk_alpha: 1.0
+  rope_ntk_beta: 32.0
+  initial_context_length: 4096
+
+# Tensor-parallel shards of the attention heads: what a local multi-GPU or
+# single-GPU deployment actually runs. (n_heads, n_kv_heads)
+head_configs: [[64, 8], [32, 4], [16, 2], [8, 1]]
+
+# Shape grids. TRAIN and HELDOUT values are disjoint, so a held-out-shapes task never
+# shares a varying dimension value with any train task. Heldout values include
+# non-powers-of-two to catch tail-handling / masking bugs.
+grids:
+  decode_batch:   {train: [1, 2, 4, 8, 16, 32, 64], heldout: [3, 12, 48]}
+  kv_len:         {train: [1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072],
+                   heldout: [1536, 5000, 12288, 40000, 98304]}
+  prefill_len:    {train: [2048, 4096, 8192, 16384, 32768, 65536, 131072],
+                   heldout: [3000, 6144, 24576, 50000, 100000]}
+
+limits:
+  # Max B*L for attention decode (KV cache bytes = B*L*Hkv*D*2*2 for bf16;
+  # the eager reference also upcasts a chunk to fp32). 2^21 tokens ~= 2 GiB KV at Hkv=8.
+  attn_decode_max_tokens: 2097152
+  # Cases above these sizes are tier "full" (final eval + SFT filter), not "rl"
+  # (per-rollout reward), to keep RL reward cheap.
+  rl_max_prefill_len_attention: 16384
+  rl_max_kv_len_decode: 32768
+  rl_max_tokens_other: 32768
+
+# Correctness tolerances: torch.allclose(out, ref, rtol, atol) per output tensor.
+# Integer outputs are compared exactly.
+tolerances:
+  attention:        {bfloat16: [2.0e-2, 2.0e-2], float16: [1.0e-2, 1.0e-2]}
+  rmsnorm_residual: {bfloat16: [1.6e-2, 1.6e-2], float16: [2.0e-3, 2.0e-3], float32: [1.0e-5, 1.0e-5]}
+  moe_route:        {float32: [1.0e-5, 1.0e-6], bfloat16: [1.6e-2, 1.6e-2], float16: [2.0e-3, 2.0e-3]}
+  mxfp4_matmul:     {bfloat16: [3.0e-2, 3.0e-2]}
+  rope:             {bfloat16: [3.0e-2, 3.0e-2], float16: [4.0e-3, 4.0e-3]}
+
+families:
+  attn_decode:
+    source: attention.py
+    tol: attention
+    phases: [decode]
+    variants:
+      axes: {heads: head_configs, dtype: [bfloat16, float16]}
+      fixed: {sliding_window: 0}
+    suites_per_variant: {train: 10, heldout_shapes: 2}
+    cases_per_phase: 3
+
+  attn_prefill:
+    source: attention.py
+    tol: attention
+    phases: [prefill]
+    variants:
+      axes: {heads: head_configs, dtype: [bfloat16, float16]}
+      fixed: {sliding_window: 0}
+    suites_per_variant: {train: 10, heldout_shapes: 2}
+    cases_per_phase: 3
+
+  # HELD-OUT FAMILY: never in SFT or RL. Banded (sliding-window 128) attention with
+  # sinks, both phases -- the even layers of gpt-oss. Tests transfer from full-causal
+  # attention to a structurally different access pattern.
+  attn_swa:
+    source: attention.py
+    tol: attention
+    phases: [decode, prefill]
+    heldout_family: true
+    variants:
+      axes: {heads: head_configs, dtype: [bfloat16, float16]}
+      fixed: {sliding_window: 128}
+    suites_per_variant: {heldout_family: 4}
+    cases_per_phase: 2
+
+  rmsnorm_residual:
+    source: rmsnorm_residual.py
+    tol: rmsnorm_residual
+    phases: [decode, prefill]
+    variants:
+      axes: {dtype: [bfloat16, float16, float32], return_residual: [true, false]}
+      fixed: {eps: 1.0e-5}
+    suites_per_variant: {train: 12, heldout_shapes: 2}
+    cases_per_phase: 3
+
+  moe_route:
+    source: moe_route.py
+    tol: moe_route
+    phases: [decode, prefill]
+    variants:
+      # dispatch takes fp32 logits; combine's dtype is the expert-output dtype.
+      list:
+        - {mode: dispatch, n_experts: 32, dtype: float32}
+        - {mode: dispatch, n_experts: 128, dtype: float32}
+        - {mode: combine, n_experts: 32, dtype: bfloat16}
+        - {mode: combine, n_experts: 32, dtype: float16}
+        - {mode: combine, n_experts: 128, dtype: bfloat16}
+        - {mode: combine, n_experts: 128, dtype: float16}
+    suites_per_variant: {train: 12, heldout_shapes: 2}
+    cases_per_phase: 3
+
+  mxfp4_matmul:
+    source: mxfp4_matmul.py
+    tol: mxfp4_matmul
+    phases: [decode, prefill]
+    variants:
+      # mlp1 = gate_up projection (N = 2*intermediate, SwiGLU fused); mlp2 = down proj.
+      # tp = expert-tensor-parallel shard of the intermediate dim.
+      list:
+        - {proj: mlp1, tp: 1, N: 5760, K: 2880, swiglu: true, dtype: bfloat16}
+        - {proj: mlp1, tp: 2, N: 2880, K: 2880, swiglu: true, dtype: bfloat16}
+        - {proj: mlp1, tp: 4, N: 1440, K: 2880, swiglu: true, dtype: bfloat16}
+        - {proj: mlp2, tp: 1, N: 2880, K: 2880, swiglu: false, dtype: bfloat16}
+        - {proj: mlp2, tp: 2, N: 2880, K: 1440, swiglu: false, dtype: bfloat16}
+        # 2880/4 = 720 is not a multiple of the 32-wide MXFP4 block, so the 3-way shard.
+        - {proj: mlp2, tp: 3, N: 2880, K: 960, swiglu: false, dtype: bfloat16}
+    suites_per_variant: {train: 12, heldout_shapes: 2}
+    cases_per_phase: 3
+
+  # Optional 6th train family (cheap, elementwise): gives easy positives so the RL
+  # prompt pool has tasks in the 10-90% band early on.
+  rope:
+    source: rope.py
+    tol: rope
+    phases: [decode, prefill]
+    optional: true
+    variants:
+      axes: {heads: head_configs, dtype: [bfloat16, float16]}
+    suites_per_variant: {train: 6, heldout_shapes: 1}
+    cases_per_phase: 2

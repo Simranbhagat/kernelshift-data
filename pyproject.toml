@@ -1,0 +1,15 @@
+[project]
+name = "kernelshift-data"
+version = "0.1.0"
+description = "Task corpus, splits, filters and SFT/RL data tooling for KernelShift (Halo ft-gpt-oss track)"
+license = "Apache-2.0"
+requires-python = ">=3.10"
+dependencies = ["pyyaml>=6", "torch>=2.5"]
+
+[project.optional-dependencies]
+contam = ["pyarrow>=15"]
+test = ["pytest>=8", "pyarrow>=15"]
+gpu = ["triton", "modal"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

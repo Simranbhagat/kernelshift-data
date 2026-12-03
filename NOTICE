@@ -1,0 +1,14 @@
+KernelShift data (kernelshift-data)
+Copyright 2026 the KernelShift team. Licensed under the Apache License, Version 2.0.
+
+This project contains code derived from openai/gpt-oss
+(https://github.com/openai/gpt-oss, commit 277020131d524f06bed5f66b694a92ed7f6e5224),
+licensed under the Apache License, Version 2.0:
+  - kshift/families/*.py: reference math adapted from gpt_oss/torch/model.py,
+    gpt_oss/torch/weights.py and gpt_oss/triton/attention.py (modified: query chunking,
+    explicit inputs instead of parameters, MoE dispatch/combine reformulation).
+  - tests/test_references.py: verbatim copies of attention_ref and the MXFP4 decode loop,
+    used only to test the derived references.
+
+The task format follows KernelGym / KernelBench conventions (hkust-nlp/KernelGYM,
+Apache-2.0; ScalingIntelligence/KernelBench, MIT). No code from those projects is included.
