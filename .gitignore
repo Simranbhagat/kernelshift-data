@@ -12,3 +12,4 @@ data/timing/*.jsonl
 .env
 *.key
 data/contamination_report.json
+data/pilot/

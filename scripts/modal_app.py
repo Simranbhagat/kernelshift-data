@@ -2,6 +2,7 @@
 been executed yet (see DATA.md "What still needs a GPU").
 
     pip install modal && modal setup           # once, with your own Modal account
+    modal run scripts/modal_app.py::pilot [--teacher data/pilot/teacher_raw.jsonl]  # 1-2 GPU-h smoke test
     modal run scripts/modal_app.py::baselines --split train          # ~1x per GPU type
     modal run scripts/modal_app.py::verify_sft --inp data/sft/static.jsonl --shards 8
     modal run scripts/modal_app.py::pass_rates --model <hf-id-or-volume-path> --k 8
@@ -34,6 +35,7 @@ image = (
     .add_local_dir(ROOT / "kshift", "/root/kshift")
     .add_local_dir(ROOT / "spec", "/root/spec")
     .add_local_dir(ROOT / "data" / "tasks", "/root/data/tasks")
+    .add_local_dir(ROOT / "tests" / "fixtures", "/root/tests/fixtures")
 )
 vllm_image = (
     modal.Image.debian_slim(python_version="3.12")
@@ -45,6 +47,44 @@ vllm_image = (
 
 def _read(path):
     return [json.loads(x) for x in open(path) if x.strip()]
+
+
+# ----------------------------------------------------------------------------- pilot
+@app.function(image=image, gpu=GPU, volumes={"/vol": vol}, timeout=3 * 3600)
+def _pilot(n_tasks: int, teacher_rows: list[dict]):
+    import time
+
+    from kshift.pilot import run_pilot
+
+    stamp = time.strftime("%Y%m%d-%H%M%S")
+    work = f"/vol/pilot/{stamp}"
+    rep = run_pilot(_read("/root/data/tasks/train.jsonl"), n_tasks=n_tasks, device="cuda",
+                    work_dir=work, teacher_rows=teacher_rows,
+                    clean_src=open("/root/tests/fixtures/rmsnorm_triton_clean.py").read())
+    Path(work, "report.json").write_text(json.dumps(rep, indent=2, default=str))
+    vol.commit()
+    return rep
+
+
+@app.local_entrypoint()
+def pilot(n_tasks: int = 20, teacher: str = "", out: str = "data/pilot/report.json"):
+    """1-2 GPU-hour smoke test. Optional --teacher data/pilot/teacher_raw.jsonl (from kshift.teacher)."""
+    import sys
+
+    sys.path.insert(0, str(ROOT))
+    rows = []
+    if teacher:
+        from kshift.sft import load_task_index, stage_static
+
+        tasks = load_task_index([str(ROOT / "data" / "tasks" / "train.jsonl")])
+        rows, why = stage_static(_read(teacher), tasks)
+        print(f"teacher static filter (local, no GPU): {dict(why)}")
+    print(f"GPU={GPU} torch=={TORCH_VERSION}; starting pilot on {n_tasks} tasks ...")
+    rep = _pilot.remote(n_tasks, rows)
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(json.dumps(rep, indent=2, default=str))
+    print(json.dumps(rep["summary"], indent=2))
+    print(f"full report -> {out}")
 
 
 @app.function(image=image, gpu=GPU, volumes={"/vol": vol}, timeout=6 * 3600)
