@@ -53,14 +53,18 @@ def _key() -> str:
 
 
 def call_openrouter(model: str, prompt: str, temperature: float, max_tokens: int,
-                    timeout: float = 600, retries: int = 4, history: list | None = None) -> dict:
+                    timeout: float = 600, retries: int = 4, history: list | None = None,
+                    reasoning_max_tokens: int = 0) -> dict:
     """history: earlier turns (for a repair turn); `prompt` is the newest user message."""
-    body = json.dumps({
+    req_body = {
         "model": model,
         "messages": [*(history or []), {"role": "user", "content": prompt}],
         "temperature": temperature,
         "max_tokens": max_tokens,
-    }).encode()
+    }
+    if reasoning_max_tokens:  # cap thinking so a reasoning model still has room to answer
+        req_body["reasoning"] = {"max_tokens": reasoning_max_tokens}
+    body = json.dumps(req_body).encode()
     for attempt in range(retries + 1):
         req = urllib.request.Request(OPENROUTER_URL, data=body, method="POST", headers={
             "Authorization": f"Bearer {_key()}",
@@ -135,6 +139,8 @@ def main(argv=None):
                          "shape-generic so they are verified on sibling suites later)")
     ap.add_argument("--out", required=True)
     ap.add_argument("--dry-run", action="store_true", help="print one prompt and exit")
+    ap.add_argument("--reasoning-max-tokens", type=int, default=0,
+                    help="cap a reasoning model's thinking (OpenRouter `reasoning.max_tokens`)")
     ap.add_argument("--repair-from", default="", help="raw teacher rows to repair (one retry each)")
     ap.add_argument("--report", default="", help="pilot report.json with the GPU errors for --repair-from")
     a = ap.parse_args(argv)
@@ -176,7 +182,8 @@ def main(argv=None):
     def work(job):
         t, i = job
         prompt = build_user_prompt(t)
-        r = call_openrouter(a.model, prompt, a.temperature, a.max_tokens)
+        r = call_openrouter(a.model, prompt, a.temperature, a.max_tokens,
+                            reasoning_max_tokens=a.reasoning_max_tokens)
         return {
             "task_id": t["task_id"], "family": t["family"], "sample_idx": i,
             "teacher": a.model, "prompt_version": PROMPT_VERSION,
@@ -213,7 +220,7 @@ def _repair(a):
         prompt = build_user_prompt(tasks[r["task_id"]])
         hist = [{"role": "user", "content": prompt}, {"role": "assistant", "content": r.get("text", "")}]
         res = call_openrouter(a.model, REPAIR_PROMPT.format(feedback=fb), a.temperature,
-                              a.max_tokens, history=hist)
+                              a.max_tokens, history=hist, reasoning_max_tokens=a.reasoning_max_tokens)
         return {"task_id": r["task_id"], "family": r["family"], "sample_idx": r["sample_idx"],
                 "attempt": 1, "repair_feedback": fb, "teacher": a.model,
                 "prompt_version": PROMPT_VERSION, "temperature": a.temperature, **res,

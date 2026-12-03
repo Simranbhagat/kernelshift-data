@@ -25,6 +25,10 @@ from kshift import teacher  # noqa: E402
 DEFAULT_MODELS = ["thinkingmachines/inkling", "moonshotai/kimi-k2.7-code",
                   "qwen/qwen3-coder", "deepseek/deepseek-v3.2"]
 ATTN = ("attn_decode", "attn_prefill")
+# Reasoning models spent all 12k tokens thinking and never answered (first bake-off run).
+# Cap thinking at 10k and leave ~10k for the answer. Results go to a separate folder.
+THINKING = {"thinkingmachines/inkling", "moonshotai/kimi-k2.7-code"}
+THINK_ARGS = ["--max-tokens", "20000", "--reasoning-max-tokens", "10000"]
 
 
 def _static_passes(teacher_file: Path) -> int:
@@ -60,9 +64,11 @@ def _cost(path: Path) -> float:
 
 
 def run_model(model: str, n: int, log) -> dict:
-    d = ROOT / "data" / "bakeoff" / model.replace("/", "__")
+    think = model in THINKING
+    d = ROOT / "data" / "bakeoff" / (model.replace("/", "__") + ("-think10k" if think else ""))
     d.mkdir(parents=True, exist_ok=True)
-    tasks_arg = ["--tasks", str(ROOT / "data/tasks/train.jsonl"), "--model", model]
+    tasks_arg = ["--tasks", str(ROOT / "data/tasks/train.jsonl"), "--model", model,
+                 *(THINK_ARGS if think else [])]
     raw, fix = d / "raw.jsonl", d / "fix.jsonl"
     log(f"{model}: asking for {n} kernels")
     teacher.main([*tasks_arg, "--one-per-variant", "--limit", str(n), "--samples", "1", "--out", str(raw)])
