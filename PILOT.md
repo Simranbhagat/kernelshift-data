@@ -28,7 +28,7 @@ This step needs an OpenRouter key. Set it in your terminal only and never put it
 
 ```bash
 export OPENROUTER_API_KEY=...      # paste your key; it lives only in this terminal
-python -m kshift.teacher --tasks data/tasks/train.jsonl --model openai/gpt-oss-120b \
+python -m kshift.teacher --tasks data/tasks/train.jsonl --model deepseek/deepseek-v3.2 \
     --one-per-variant --limit 20 --samples 1 --out data/pilot/teacher_raw.jsonl
 ```
 

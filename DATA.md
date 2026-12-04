@@ -148,9 +148,10 @@ it is not mixed in by default.
 The SFT set is made of kernels written by a stronger "teacher" model and then verified.
 Whether a teacher's outputs may be used to train another model and be published is set by
 that provider's terms, not by us. Many closed-model terms forbid using outputs to develop
-competing models. Recommended: **gpt-oss-120b** (Apache-2.0, same harmony format, cheap on
-OpenRouter) as the default teacher, plus an open-weight coder model whose license allows
-training on outputs (check the current model card). Record the teacher per row (we do).
+competing models. Chosen (2026-12-04): **DeepSeek-V3.2** (`deepseek/deepseek-v3.2`, open weights, MIT). It won
+the 20-task teacher bake-off: 6/20 after one retry, 3/8 attention, $0.09 (gpt-oss-120b: 2/16,
+0 attention). The Halo terms allow any teacher whose license permits it, as long as every model
+and version is listed in the submission. Record the teacher per row (we do).
 
 ### Pipeline
 

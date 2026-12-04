@@ -10,7 +10,7 @@ ids that could identify the account are stored.
 
 LICENSE NOTE: the teacher's terms of use decide whether its outputs may train another
 model and be published. See DATA.md "Teacher choice"; prefer open-weight teachers
-(gpt-oss-120b: Apache-2.0; DeepSeek / Qwen: check the current model license).
+(chosen teacher: deepseek/deepseek-v3.2, MIT; see PILOT_DECISION.md).
 Only the train split is ever sent to a teacher (held-out splits stay unseen).
 """
 from __future__ import annotations
